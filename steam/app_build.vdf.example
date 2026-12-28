@@ -1,0 +1,32 @@
+"AppBuild"
+{
+	"AppID" "0" // Reemplazar con tu Steam App ID asignado en Steamworks
+	"Desc" "Forja del Eclipse - Build 0.1.0"
+	"BuildOutput" "../builds/steam_output/"
+	"ContentRoot" "../builds/"
+	"SetLive" "" // ej. "internal" o "beta" para pruebas en Steam
+	"Preview" "1" // Cambiar a "0" cuando vayas a subir un build real
+	"Local" ""
+	"Depots"
+	{
+		"1" // Reemplazar con tu Windows Depot ID
+		{
+			"FileMapping"
+			{
+				"LocalPath" "windows/*"
+				"DepotPath" "."
+				"recursive" "1"
+			}
+			"FileExclusion" "*.pdb"
+		}
+		"2" // Reemplazar con tu Linux / Steam Deck Depot ID
+		{
+			"FileMapping"
+			{
+				"LocalPath" "linux/*"
+				"DepotPath" "."
+				"recursive" "1"
+			}
+		}
+	}
+}

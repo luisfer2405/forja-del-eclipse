@@ -1,0 +1,19 @@
+# Godot 4+ specific ignores
+.godot/
+/android/
+
+# Exported builds
+builds/
+*.pck
+*.zip
+*.exe
+*.x86_64
+*.dmg
+*.app
+
+# Temporary / OS files
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+save_forja.json

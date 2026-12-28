@@ -1,0 +1,1014 @@
+class_name WorkshopBuilder
+extends Node3D
+## Constructor procedural del escenario 3D "Forja del Eclipse".
+## Coordenadas compartidas (1 unidad = 1 metro):
+## - Origen (0,0,0): centro del suelo interior del taller (X ∈ [-7,7], Z ∈ [-5,5], Y = 0).
+## - Frente/calle hacia -Z. Mostrador en (0, 1.05, -4.2).
+## - Cola de clientes en X = 0, Z = -5.6..-9.5 mirando hacia +Z.
+## - 3 Barricadas en Z = -11.5 (X = -6, 0, +6). Spawns zombis en Z = -26.0.
+
+const PLAYER_SPAWN: Vector3 = Vector3(0.0, 1.0, -1.2)
+const COUNTER_POS: Vector3 = Vector3(0.0, 1.05, -4.2)
+const WORKBENCH_POS: Vector3 = Vector3(4.2, 0.0, -0.5)
+const CAULDRON_POS: Vector3 = Vector3(5.4, 0.0, 1.8)
+const RACK_POS: Vector3 = Vector3(-4.4, 0.0, -0.2)
+
+const BARRICADE_XS: Array[float] = [-6.0, 0.0, 6.0]
+const BARRICADE_Z: float = -11.5
+const BARRICADE_NAMES: Array[String] = ["Oeste", "Centro", "Este"]
+
+var barricade_nodes: Array[Node3D] = []
+var rack_slots: Array[Node3D] = []
+var queue_points: Array[Vector3] = []
+var zombie_spawns: Array[Vector3] = []
+
+var forge_light: OmniLight3D = null
+var beacon_light: SpotLight3D = null
+var beacon_omni: OmniLight3D = null
+var beacon_pivot: Node3D = null
+var beacon_dome_mat: StandardMaterial3D = null
+var lantern_lights: Array[OmniLight3D] = []
+var skylight_beam_mats: Array[StandardMaterial3D] = []
+
+var _gears: Array[Dictionary] = []
+var _clock_hands: Array[Node3D] = []
+var _barricade_data: Array[Dictionary] = []
+var _alert_active: bool = false
+var _time_accum: float = 0.0
+var _last_gear_frame: int = -1
+var _built: bool = false
+
+# Materiales compartidos cacheados
+var _mat_wall_cream: Material
+var _mat_wall_terracotta: Material
+var _mat_walnut: Material
+var _mat_walnut_dark: Material
+var _mat_brass: Material
+var _mat_copper: Material
+var _mat_iron: Material
+var _mat_stone: Material
+var _mat_stone_dark: Material
+var _mat_turquoise: Material
+var _mat_floor_shop: Material
+var _mat_floor_street: Material
+var _mat_ink: Material
+var _mat_glass_amber: StandardMaterial3D
+
+func _ready() -> void:
+	build_world()
+
+func _process(delta: float) -> void:
+	_time_accum += delta
+	update_gears(delta)
+
+	# Pulso orgánico del horno
+	if forge_light != null:
+		var pulse: float = 1.0 + 0.14 * sin(_time_accum * 6.5) + 0.07 * sin(_time_accum * 15.3)
+		forge_light.light_energy = float(forge_light.get_meta("base_energy", 3.4)) * pulse
+
+	# Rotación de la baliza carmesí
+	if beacon_pivot != null:
+		var rot_speed: float = 2.8 if _alert_active else 0.45
+		beacon_pivot.rotate_y(delta * rot_speed)
+
+func build_world() -> void:
+	if _built:
+		return
+	_built = true
+
+	_init_coordinates()
+	_init_materials()
+
+	_build_floors()
+	_build_workshop_shell()
+	_build_counter_station()
+	_build_workbench_and_forge()
+	_build_weapon_rack()
+	_build_workshop_flair()
+	_build_courtyard_and_street()
+	_build_barricades()
+	_build_alert_beacon()
+	_build_lanterns()
+	_build_particles()
+
+func _init_coordinates() -> void:
+	queue_points.clear()
+	queue_points.append(Vector3(0.0, 0.0, -5.6))
+	queue_points.append(Vector3(0.0, 0.0, -6.9))
+	queue_points.append(Vector3(0.0, 0.0, -8.2))
+	queue_points.append(Vector3(0.0, 0.0, -9.5))
+
+	zombie_spawns.clear()
+	zombie_spawns.append(Vector3(-6.0, 0.0, -26.0))
+	zombie_spawns.append(Vector3(0.0, 0.0, -26.0))
+	zombie_spawns.append(Vector3(6.0, 0.0, -26.0))
+
+func _make_tiled_texture(src: Texture2D, repeat_x: int, repeat_y: int, tile_px: int = 128) -> ImageTexture:
+	var src_img: Image = src.get_image()
+	if src_img == null:
+		return null
+	if src_img.is_compressed():
+		src_img.decompress()
+	if src_img.get_width() != tile_px or src_img.get_height() != tile_px:
+		src_img.resize(tile_px, tile_px, Image.INTERPOLATE_BILINEAR)
+	var out: Image = Image.create(tile_px * repeat_x, tile_px * repeat_y, false, src_img.get_format())
+	var rect: Rect2i = Rect2i(0, 0, tile_px, tile_px)
+	for ry in range(repeat_y):
+		for rx in range(repeat_x):
+			out.blit_rect(src_img, rect, Vector2i(rx * tile_px, ry * tile_px))
+	return ImageTexture.create_from_image(out)
+
+func _init_materials() -> void:
+	var wood_tex: Texture2D = MaterialFactory.make_wood_texture(Palette.WALNUT, Palette.WALNUT_DARK)
+	var wood_dark_tex: Texture2D = MaterialFactory.make_wood_texture(Palette.WALNUT_DARK, Palette.INK_SOFT)
+	var shop_tile_src: Texture2D = MaterialFactory.make_checker_tile_texture(Color("#9e8668"), Color("#56433a"))
+	var street_tile_src: Texture2D = MaterialFactory.make_checker_tile_texture(Color("#4c4559"), Color("#363042"))
+	var shop_tile_tex: Texture2D = _make_tiled_texture(shop_tile_src, 4, 3, 96)
+	var street_tile_tex: Texture2D = _make_tiled_texture(street_tile_src, 6, 6, 64)
+
+	_mat_wall_cream = MaterialFactory.make_toon(Color("#b59a78"), 0.012)
+	_mat_wall_terracotta = MaterialFactory.make_toon(Palette.TERRACOTTA.darkened(0.14), 0.014)
+	_mat_walnut = MaterialFactory.make_toon(Palette.WALNUT, 0.016, Color(0, 0, 0, 0), 0.0, 0.0, wood_tex)
+	_mat_walnut_dark = MaterialFactory.make_toon(Palette.WALNUT_DARK, 0.016, Color(0, 0, 0, 0), 0.0, 0.0, wood_dark_tex)
+	_mat_brass = MaterialFactory.make_toon(Palette.BRASS.darkened(0.08), 0.015, Color(0, 0, 0, 0), 0.0, 0.80)
+	_mat_copper = MaterialFactory.make_toon(Palette.COPPER.darkened(0.06), 0.015, Color(0, 0, 0, 0), 0.0, 0.74)
+	_mat_iron = MaterialFactory.make_toon(Palette.IRON, 0.015, Color(0, 0, 0, 0), 0.0, 0.58)
+	_mat_stone = MaterialFactory.make_toon(Color("#605564"), 0.010)
+	_mat_stone_dark = MaterialFactory.make_toon(Color("#3f3646"), 0.012)
+	_mat_turquoise = MaterialFactory.make_toon(Palette.TURQUOISE.darkened(0.08), 0.015)
+	_mat_floor_shop = MaterialFactory.make_toon(Color("#d2c3aa"), 0.0, Color(0, 0, 0, 0), 0.0, 0.04, shop_tile_tex)
+	_mat_floor_street = MaterialFactory.make_toon(Color("#a89fb4"), 0.0, Color(0, 0, 0, 0), 0.0, 0.04, street_tile_tex)
+	_mat_ink = MaterialFactory.make_toon(Palette.INK_SOFT, 0.0)
+
+	_mat_glass_amber = StandardMaterial3D.new()
+	_mat_glass_amber.albedo_color = Color(1.0, 0.78, 0.34, 0.24)
+	_mat_glass_amber.emission_enabled = true
+	_mat_glass_amber.emission = Palette.AMBER_FIRE
+	_mat_glass_amber.emission_energy_multiplier = 0.7
+	_mat_glass_amber.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_mat_glass_amber.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_mat_glass_amber.cull_mode = BaseMaterial3D.CULL_DISABLED
+
+# ---------------------------------------------------------------------------
+# HELPERS GEOMÉTRICOS
+# ---------------------------------------------------------------------------
+func _make_box_mesh(parent: Node3D, size: Vector3, pos: Vector3, mat: Material, rot_deg: Vector3 = Vector3.ZERO, node_name: String = "") -> MeshInstance3D:
+	var mi: MeshInstance3D = MeshInstance3D.new()
+	if not node_name.is_empty():
+		mi.name = node_name
+	var bm: BoxMesh = BoxMesh.new()
+	bm.size = size
+	mi.mesh = bm
+	mi.material_override = mat
+	mi.position = pos
+	mi.rotation_degrees = rot_deg
+	parent.add_child(mi)
+	return mi
+
+func _make_solid_box(parent: Node3D, size: Vector3, pos: Vector3, mat: Material, node_name: String = "", rot_deg: Vector3 = Vector3.ZERO) -> StaticBody3D:
+	var body: StaticBody3D = StaticBody3D.new()
+	if not node_name.is_empty():
+		body.name = node_name
+	body.position = pos
+	body.rotation_degrees = rot_deg
+	body.collision_layer = 1
+	body.collision_mask = 0
+
+	var col: CollisionShape3D = CollisionShape3D.new()
+	var shape: BoxShape3D = BoxShape3D.new()
+	shape.size = size
+	col.shape = shape
+	body.add_child(col)
+
+	if mat != null:
+		var mi: MeshInstance3D = MeshInstance3D.new()
+		var bm: BoxMesh = BoxMesh.new()
+		bm.size = size
+		mi.mesh = bm
+		mi.material_override = mat
+		body.add_child(mi)
+
+	parent.add_child(body)
+	return body
+
+func _make_cyl_mesh(parent: Node3D, top_r: float, bot_r: float, height: float, pos: Vector3, mat: Material, rot_deg: Vector3 = Vector3.ZERO, segs: int = 12) -> MeshInstance3D:
+	var mi: MeshInstance3D = MeshInstance3D.new()
+	var cm: CylinderMesh = CylinderMesh.new()
+	cm.top_radius = top_r
+	cm.bottom_radius = bot_r
+	cm.height = height
+	cm.radial_segments = segs
+	mi.mesh = cm
+	mi.material_override = mat
+	mi.position = pos
+	mi.rotation_degrees = rot_deg
+	parent.add_child(mi)
+	return mi
+
+func _make_interact_box(parent: Node3D, size: Vector3, pos: Vector3, kind: String, label: String, extra_meta: Dictionary = {}, node_name: String = "") -> StaticBody3D:
+	var body: StaticBody3D = StaticBody3D.new()
+	body.name = node_name if not node_name.is_empty() else "Interact_" + kind
+	body.position = pos
+	body.collision_layer = 1
+	body.collision_mask = 0
+	body.add_to_group("interactable")
+	body.set_meta("interact_kind", kind)
+	body.set_meta("label", label)
+	for k in extra_meta.keys():
+		body.set_meta(k, extra_meta[k])
+
+	var col: CollisionShape3D = CollisionShape3D.new()
+	var shape: BoxShape3D = BoxShape3D.new()
+	shape.size = size
+	col.shape = shape
+	body.add_child(col)
+
+	parent.add_child(body)
+	return body
+
+# ---------------------------------------------------------------------------
+# SUELOS
+# ---------------------------------------------------------------------------
+func _build_floors() -> void:
+	var floors: Node3D = Node3D.new()
+	floors.name = "Floors"
+	add_child(floors)
+
+	# Suelo interior del taller (14×10m, Y=0 superficie superior)
+	_make_solid_box(floors, Vector3(14.4, 0.5, 10.4), Vector3(0.0, -0.25, 0.0), _mat_floor_shop, "WorkshopFloor")
+
+	# Alfombra central / octágono de latón decorativo bajo el puesto del jugador
+	_make_box_mesh(floors, Vector3(3.4, 0.015, 2.4), Vector3(0.0, 0.008, -1.2), _mat_turquoise)
+	_make_box_mesh(floors, Vector3(3.65, 0.012, 2.65), Vector3(0.0, 0.006, -1.2), _mat_brass)
+
+	# Patio y calle exterior (24×24m, Z ∈ [-29, -5], Y=0 superficie superior)
+	_make_solid_box(floors, Vector3(24.8, 0.5, 24.8), Vector3(0.0, -0.25, -17.0), _mat_floor_street, "StreetFloor")
+
+	# Franja guía hacia las 3 barricadas (legibilidad inmediata)
+	for x in BARRICADE_XS:
+		_make_box_mesh(floors, Vector3(2.8, 0.016, 14.0), Vector3(x, 0.008, -18.5), _mat_stone_dark)
+		_make_box_mesh(floors, Vector3(0.14, 0.018, 14.0), Vector3(x - 1.48, 0.009, -18.5), _mat_brass)
+		_make_box_mesh(floors, Vector3(0.14, 0.018, 14.0), Vector3(x + 1.48, 0.009, -18.5), _mat_brass)
+
+	# Acera frontal frente al mostrador (cola de clientes)
+	_make_box_mesh(floors, Vector3(14.0, 0.022, 6.2), Vector3(0.0, 0.011, -7.8), _mat_stone)
+	_make_box_mesh(floors, Vector3(14.1, 0.024, 0.16), Vector3(0.0, 0.012, -10.85), _mat_brass)
+	_make_box_mesh(floors, Vector3(2.6, 0.026, 4.6), Vector3(0.0, 0.013, -7.6), _mat_wall_terracotta)
+
+	# Marcas de fila de clientes (discos de latón en el suelo)
+	for pt in queue_points:
+		_make_cyl_mesh(floors, 0.42, 0.44, 0.02, Vector3(pt.x, 0.015, pt.z), _mat_brass, Vector3.ZERO, 12)
+		_make_cyl_mesh(floors, 0.34, 0.34, 0.024, Vector3(pt.x, 0.016, pt.z), _mat_turquoise, Vector3.ZERO, 12)
+
+# ---------------------------------------------------------------------------
+# ESTRUCTURA DEL TALLER
+# ---------------------------------------------------------------------------
+func _build_workshop_shell() -> void:
+	var shell: Node3D = Node3D.new()
+	shell.name = "WorkshopShell"
+	add_child(shell)
+
+	# Pared trasera (Z = +5.0)
+	_make_solid_box(shell, Vector3(14.4, 5.8, 0.45), Vector3(0.0, 2.9, 5.0), _mat_wall_cream, "BackWall")
+	_make_box_mesh(shell, Vector3(14.0, 1.45, 0.14), Vector3(0.0, 0.725, 4.74), _mat_walnut_dark)
+	_make_box_mesh(shell, Vector3(14.0, 0.14, 0.20), Vector3(0.0, 1.48, 4.74), _mat_brass)
+	_make_box_mesh(shell, Vector3(14.0, 0.22, 0.18), Vector3(0.0, 5.45, 4.74), _mat_walnut_dark)
+
+	# Paredes laterales (X = -7.0 y X = +7.0)
+	_make_solid_box(shell, Vector3(0.45, 5.8, 9.8), Vector3(-7.0, 2.9, 0.2), _mat_wall_cream, "WestWall")
+	_make_solid_box(shell, Vector3(0.45, 5.8, 9.8), Vector3(7.0, 2.9, 0.2), _mat_wall_cream, "EastWall")
+	for sx in [-1.0, 1.0]:
+		_make_box_mesh(shell, Vector3(0.14, 1.45, 9.4), Vector3(sx * 6.74, 0.725, 0.2), _mat_walnut_dark)
+		_make_box_mesh(shell, Vector3(0.20, 0.14, 9.4), Vector3(sx * 6.74, 1.48, 0.2), _mat_brass)
+		_make_box_mesh(shell, Vector3(0.20, 0.22, 9.4), Vector3(sx * 6.74, 5.45, 0.2), _mat_walnut_dark)
+		# Pilastras Art-Deco laterales
+		for pz in [-3.4, 0.2, 3.8]:
+			_make_box_mesh(shell, Vector3(0.28, 5.6, 0.36), Vector3(sx * 6.68, 2.8, pz), _mat_turquoise)
+			_make_box_mesh(shell, Vector3(0.32, 0.16, 0.42), Vector3(sx * 6.68, 3.9, pz), _mat_brass)
+
+	# Pilares frontales del arco del taller (flanqueando puertas laterales de 3m!)
+	_make_solid_box(shell, Vector3(1.15, 5.8, 0.75), Vector3(-6.6, 2.9, -4.4), _mat_stone_dark, "FrontPillarWest")
+	_make_solid_box(shell, Vector3(1.15, 5.8, 0.75), Vector3(6.6, 2.9, -4.4), _mat_stone_dark, "FrontPillarEast")
+	for px in [-6.6, 6.6]:
+		_make_box_mesh(shell, Vector3(1.30, 0.22, 0.90), Vector3(px, 3.9, -4.4), _mat_brass)
+		_make_box_mesh(shell, Vector3(1.34, 0.30, 0.94), Vector3(px, 0.15, -4.4), _mat_brass)
+
+	# Columnas decorativas finas en los extremos del mostrador
+	for cx in [-3.25, 3.25]:
+		_make_cyl_mesh(shell, 0.11, 0.13, 3.95, Vector3(cx, 1.98, -4.2), _mat_brass, Vector3.ZERO, 10)
+		_make_box_mesh(shell, Vector3(0.36, 0.16, 0.36), Vector3(cx, 3.85, -4.2), _mat_iron)
+		_make_box_mesh(shell, Vector3(0.38, 0.14, 0.38), Vector3(cx, 1.05, -4.2), _mat_copper)
+
+	# Dintel y fascia frontal Art-Deco (Y = 3.95..5.9)
+	_make_solid_box(shell, Vector3(14.6, 1.95, 0.65), Vector3(0.0, 4.92, -4.4), _mat_walnut_dark, "FrontArchBeam")
+	_make_box_mesh(shell, Vector3(14.8, 0.20, 0.86), Vector3(0.0, 3.96, -4.4), _mat_brass)
+	_make_box_mesh(shell, Vector3(14.9, 0.24, 0.92), Vector3(0.0, 5.88, -4.4), _mat_brass)
+
+	# Aletas Art-Deco coronando la fachada
+	for i in range(5):
+		var ox: float = (float(i) - 2.0) * 1.45
+		var fh: float = 0.95 - absf(float(i) - 2.0) * 0.20
+		_make_box_mesh(shell, Vector3(0.24, fh, 0.36), Vector3(ox, 6.0 + fh * 0.5, -4.45), _mat_brass)
+	# Toldo rayado sobre el mostrador (cara exterior -Z, alto para despejar el eclipse)
+	for s in range(9):
+		var ax: float = -3.2 + float(s) * 0.8
+		var amat: Material = _mat_turquoise if (s % 2 == 0) else _mat_wall_cream
+		_make_box_mesh(shell, Vector3(0.79, 0.12, 1.05), Vector3(ax, 3.82, -5.00), amat, Vector3(14, 0, 0))
+	_make_box_mesh(shell, Vector3(7.3, 0.12, 0.12), Vector3(0.0, 3.68, -5.52), _mat_brass)
+
+	# Letrero principal "FORJA DEL ECLIPSE" (exterior -Z)
+	_build_shop_sign(shell, Vector3(0.0, 4.78, -4.84), 180.0, "FORJA DEL ECLIPSE", 0.011, 78)
+	# Placa interior discreta (cara +Z visible desde el mostrador/taller)
+	_build_shop_sign(shell, Vector3(0.0, 4.65, -4.02), 0.0, "FORJA DEL ECLIPSE", 0.0068, 56)
+
+	# Techo dividido con gran lucernario central (X ∈ [-3.2, 3.2], Z ∈ [-2.0, 2.0])
+	_make_solid_box(shell, Vector3(14.8, 0.35, 3.0), Vector3(0.0, 5.75, 3.65), _mat_walnut_dark, "RoofBack")
+	_make_solid_box(shell, Vector3(14.8, 0.35, 2.6), Vector3(0.0, 5.75, -3.15), _mat_walnut_dark, "RoofFront")
+	_make_solid_box(shell, Vector3(4.1, 0.35, 4.2), Vector3(-5.25, 5.75, 0.15), _mat_walnut_dark, "RoofWest")
+	_make_solid_box(shell, Vector3(4.1, 0.35, 4.2), Vector3(5.25, 5.75, 0.15), _mat_walnut_dark, "RoofEast")
+
+	# Marco y vidriera ámbar del lucernario central
+	_make_box_mesh(shell, Vector3(6.6, 0.28, 0.22), Vector3(0.0, 5.72, -1.9), _mat_brass)
+	_make_box_mesh(shell, Vector3(6.6, 0.28, 0.22), Vector3(0.0, 5.72, 2.18), _mat_brass)
+	_make_box_mesh(shell, Vector3(0.22, 0.28, 4.2), Vector3(-3.2, 5.72, 0.14), _mat_brass)
+	_make_box_mesh(shell, Vector3(0.22, 0.28, 4.2), Vector3(3.2, 5.72, 0.14), _mat_brass)
+	for rx in [-1.6, 0.0, 1.6]:
+		_make_box_mesh(shell, Vector3(0.10, 0.18, 4.1), Vector3(rx, 5.68, 0.14), _mat_iron)
+	_make_box_mesh(shell, Vector3(6.3, 0.04, 4.0), Vector3(0.0, 5.78, 0.14), _mat_glass_amber)
+
+	# Haces volumétricos estilizados del lucernario (día)
+	for i in range(3):
+		var bx: float = (float(i) - 1.0) * 1.9
+		var beam_mat: StandardMaterial3D = StandardMaterial3D.new()
+		beam_mat.albedo_color = Color(1.0, 0.84, 0.48, 0.09)
+		beam_mat.emission_enabled = true
+		beam_mat.emission = Palette.BRASS_BRIGHT
+		beam_mat.emission_energy_multiplier = 0.35
+		beam_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		beam_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		beam_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		beam_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		beam_mat.set_meta("base_alpha", 0.09)
+		skylight_beam_mats.append(beam_mat)
+
+		var bm: CylinderMesh = CylinderMesh.new()
+		bm.top_radius = 0.55
+		bm.bottom_radius = 1.45
+		bm.height = 5.6
+		bm.radial_segments = 10
+		var bmi: MeshInstance3D = MeshInstance3D.new()
+		bmi.mesh = bm
+		bmi.material_override = beam_mat
+		bmi.position = Vector3(bx, 2.85, 0.25)
+		bmi.rotation_degrees = Vector3(8, 0, -6)
+		bmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		shell.add_child(bmi)
+
+	# Muros de cierre lateral entre el taller (±7m) y el callejón exterior (±12m)
+	_make_solid_box(shell, Vector3(5.2, 5.4, 0.6), Vector3(-9.6, 2.7, -4.4), _mat_stone_dark, "WingWallWest")
+	_make_solid_box(shell, Vector3(5.2, 5.4, 0.6), Vector3(9.6, 2.7, -4.4), _mat_stone_dark, "WingWallEast")
+
+func _build_shop_sign(parent: Node3D, pos: Vector3, rot_y: float, text: String, px_size: float, font_size: int) -> void:
+	var sign_node: Node3D = Node3D.new()
+	sign_node.position = pos
+	sign_node.rotation_degrees = Vector3(0.0, rot_y, 0.0)
+	parent.add_child(sign_node)
+
+	var board_w: float = 6.6 if font_size >= 70 else 4.2
+	var board_h: float = 1.05 if font_size >= 70 else 0.68
+	_make_box_mesh(sign_node, Vector3(board_w + 0.26, board_h + 0.22, 0.14), Vector3(0, 0, -0.02), _mat_brass)
+	_make_box_mesh(sign_node, Vector3(board_w, board_h, 0.16), Vector3.ZERO, _mat_ink)
+
+	var lbl: Label3D = Label3D.new()
+	lbl.text = text
+	lbl.font_size = font_size
+	lbl.pixel_size = px_size
+	lbl.modulate = Palette.BRASS_BRIGHT
+	lbl.outline_modulate = Palette.INK
+	lbl.outline_size = 14
+	lbl.position = Vector3(0.0, 0.0, 0.10)
+	sign_node.add_child(lbl)
+
+# ---------------------------------------------------------------------------
+# ESTACIÓN 1: MOSTRADOR / LIBRO DE COMERCIO
+# ---------------------------------------------------------------------------
+func _build_counter_station() -> void:
+	var counter: Node3D = Node3D.new()
+	counter.name = "CounterStation"
+	add_child(counter)
+
+	# Cuerpo sólido del mostrador (6.4m ancho × 1.05m alto — se puede disparar por encima!)
+	_make_solid_box(counter, Vector3(6.4, 1.00, 0.78), Vector3(0.0, 0.50, -4.2), _mat_walnut, "CounterBody")
+	_make_box_mesh(counter, Vector3(6.6, 0.09, 0.96), Vector3(0.0, 1.005, -4.2), _mat_walnut_dark)
+	_make_box_mesh(counter, Vector3(6.66, 0.05, 1.02), Vector3(0.0, 1.02, -4.2), _mat_brass)
+
+	# Paneles decorativos frontales (turquesa + latón)
+	for px in [-2.0, 0.0, 2.0]:
+		_make_box_mesh(counter, Vector3(1.5, 0.62, 0.08), Vector3(px, 0.50, -4.60), _mat_turquoise)
+		_make_box_mesh(counter, Vector3(1.62, 0.72, 0.04), Vector3(px, 0.50, -4.58), _mat_brass)
+
+	# Libro de comercio abierto (centro)
+	var ledger: Node3D = Node3D.new()
+	ledger.name = "Ledger"
+	ledger.position = Vector3(0.0, 1.06, -4.18)
+	counter.add_child(ledger)
+	_make_box_mesh(ledger, Vector3(0.76, 0.05, 0.52), Vector3.ZERO, _mat_wall_terracotta)
+	var page_mat: Material = MaterialFactory.make_toon(Palette.PARCHMENT, 0.008)
+	_make_box_mesh(ledger, Vector3(0.32, 0.03, 0.44), Vector3(-0.17, 0.04, 0.0), page_mat, Vector3(0, 0, -5))
+	_make_box_mesh(ledger, Vector3(0.32, 0.03, 0.44), Vector3(0.17, 0.04, 0.0), page_mat, Vector3(0, 0, 5))
+
+	# Campana de latón (izquierda)
+	_make_cyl_mesh(counter, 0.10, 0.13, 0.04, Vector3(-0.78, 1.07, -4.24), _mat_iron, Vector3.ZERO, 12)
+	var bell_sphere: MeshInstance3D = MeshInstance3D.new()
+	var sp: SphereMesh = SphereMesh.new()
+	sp.radius = 0.095
+	sp.height = 0.13
+	bell_sphere.mesh = sp
+	bell_sphere.material_override = _mat_brass
+	bell_sphere.position = Vector3(-0.78, 1.11, -4.24)
+	counter.add_child(bell_sphere)
+
+	# Lámpara registradora alquímica (derecha)
+	_make_box_mesh(counter, Vector3(0.36, 0.24, 0.28), Vector3(1.12, 1.17, -4.18), _mat_iron)
+	_make_cyl_mesh(counter, 0.09, 0.09, 0.24, Vector3(1.12, 1.40, -4.18), MaterialFactory.make_glow(Palette.AMBER_FIRE, 2.2), Vector3.ZERO, 10)
+	_make_cyl_mesh(counter, 0.13, 0.13, 0.06, Vector3(1.12, 1.54, -4.18), _mat_brass, Vector3.ZERO, 10)
+
+	# Bandeja de monedas de latón
+	_make_box_mesh(counter, Vector3(0.32, 0.04, 0.22), Vector3(-1.42, 1.07, -4.16), _mat_brass)
+
+	# Etiqueta discreta en el frente interior del mostrador (no tapa al cliente!)
+	var lbl: Label3D = Label3D.new()
+	lbl.text = "MOSTRADOR"
+	lbl.font_size = 22
+	lbl.pixel_size = 0.0052
+	lbl.modulate = Palette.BRASS_BRIGHT
+	lbl.outline_modulate = Palette.INK
+	lbl.outline_size = 8
+	lbl.position = Vector3(0.0, 0.80, -3.77)
+	counter.add_child(lbl)
+
+	# Cuerpo interactuable
+	_make_interact_box(
+		counter,
+		Vector3(3.4, 1.65, 1.4),
+		Vector3(0.0, 1.10, -4.2),
+		"counter",
+		"Libro de Comercio",
+		{},
+		"CounterInteract"
+	)
+
+# ---------------------------------------------------------------------------
+# ESTACIÓN 2: YUNQUE / OVERCLOCK + CALDERA DE FORJA (ESTE)
+# ---------------------------------------------------------------------------
+func _build_workbench_and_forge() -> void:
+	var station: Node3D = Node3D.new()
+	station.name = "WorkbenchStation"
+	add_child(station)
+
+	# Yunque principal en (4.2, 0, -0.5)
+	var anvil: Node3D = ModelFactory.create_anvil_mesh()
+	anvil.position = WORKBENCH_POS
+	anvil.rotation_degrees = Vector3(0.0, -28.0, 0.0)
+	station.add_child(anvil)
+
+	# Colisión sólida + interacción para el yunque
+	_make_solid_box(station, Vector3(1.35, 1.25, 0.95), WORKBENCH_POS + Vector3(0.0, 0.625, 0.0), null, "AnvilSolid", Vector3(0.0, -28.0, 0.0))
+	_make_interact_box(
+		station,
+		Vector3(1.9, 1.6, 1.5),
+		WORKBENCH_POS + Vector3(0.0, 0.8, 0.0),
+		"workbench",
+		"Yunque y Overclock",
+		{},
+		"WorkbenchInteract"
+	)
+
+	# Banco lateral de herramientas contra pared Este
+	_make_solid_box(station, Vector3(1.05, 0.92, 3.2), Vector3(6.18, 0.46, -0.6), _mat_walnut_dark, "EastBench")
+	_make_box_mesh(station, Vector3(1.16, 0.08, 3.32), Vector3(6.18, 0.95, -0.6), _mat_walnut)
+	_make_box_mesh(station, Vector3(0.28, 0.16, 0.22), Vector3(6.05, 1.07, -1.4), _mat_copper)
+	_make_cyl_mesh(station, 0.11, 0.11, 0.28, Vector3(6.12, 1.12, 0.4), MaterialFactory.make_glow(Palette.CYAN_RUNE, 2.0), Vector3.ZERO, 8)
+
+	# Pizarra de planos técnicos (blueprint) colgada en pared Este
+	var bp_mat: StandardMaterial3D = StandardMaterial3D.new()
+	bp_mat.albedo_texture = MaterialFactory.make_blueprint_texture()
+	bp_mat.roughness = 0.85
+	_make_box_mesh(station, Vector3(0.10, 1.85, 2.95), Vector3(6.72, 2.45, -0.5), _mat_brass)
+	_make_box_mesh(station, Vector3(0.06, 1.65, 2.75), Vector3(6.66, 2.45, -0.5), bp_mat)
+
+	# Caldera / Horno de forja en (5.4, 0, 1.8)
+	var cauldron: Node3D = ModelFactory.create_forge_cauldron()
+	cauldron.position = CAULDRON_POS
+	cauldron.rotation_degrees = Vector3(0.0, 28.0, 0.0)
+	station.add_child(cauldron)
+	_make_solid_box(station, Vector3(1.9, 2.6, 1.9), CAULDRON_POS + Vector3(0.0, 1.3, 0.0), null, "CauldronSolid")
+
+	# Tubería superior de cobre conectando la caldera hacia la pared y el techo
+	_make_cyl_mesh(station, 0.12, 0.12, 3.8, Vector3(5.6, 4.35, 0.1), _mat_copper, Vector3(90, 0, 0), 10)
+	_make_cyl_mesh(station, 0.16, 0.16, 0.22, Vector3(5.6, 4.35, -1.5), _mat_brass, Vector3(90, 0, 0), 10)
+	_make_cyl_mesh(station, 0.10, 0.10, 3.4, Vector3(6.35, 3.8, 2.0), _mat_brass, Vector3(0, 0, 90), 8)
+
+	# Luz cálida del horno
+	forge_light = OmniLight3D.new()
+	forge_light.name = "ForgeLight"
+	forge_light.position = CAULDRON_POS + Vector3(-0.75, 1.65, -0.75)
+	forge_light.light_color = Palette.AMBER_FIRE
+	forge_light.light_energy = 3.4
+	forge_light.omni_range = 10.5
+	forge_light.omni_attenuation = 1.3
+	forge_light.set_meta("base_energy", 3.4)
+	station.add_child(forge_light)
+
+	var lbl: Label3D = Label3D.new()
+	lbl.text = "YUNQUE / OVERCLOCK"
+	lbl.font_size = 28
+	lbl.pixel_size = 0.006
+	lbl.modulate = Palette.GOLD_SPARK
+	lbl.outline_modulate = Palette.INK
+	lbl.outline_size = 8
+	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	lbl.position = WORKBENCH_POS + Vector3(0.0, 2.05, 0.0)
+	station.add_child(lbl)
+
+# ---------------------------------------------------------------------------
+# ESTACIÓN 3: ESTANTE DE ARMAS / ARSENAL (OESTE)
+# ---------------------------------------------------------------------------
+func _build_weapon_rack() -> void:
+	var rack: Node3D = Node3D.new()
+	rack.name = "WeaponRackStation"
+	rack.position = RACK_POS
+	# Cara frontal del estante mira hacia +X (centro del taller)
+	rack.rotation_degrees = Vector3(0.0, 90.0, 0.0)
+	add_child(rack)
+
+	# Estructura principal en nogal y latón (3.6m ancho × 2.5m alto)
+	_make_solid_box(rack, Vector3(3.6, 0.45, 0.65), Vector3(0.0, 0.225, 0.0), _mat_walnut_dark, "RackBase")
+	_make_box_mesh(rack, Vector3(3.75, 0.08, 0.72), Vector3(0.0, 0.46, 0.0), _mat_brass)
+	_make_solid_box(rack, Vector3(3.45, 2.15, 0.16), Vector3(0.0, 1.50, -0.18), _mat_walnut, "RackBack")
+	# Panel terciopelo ciruela oscuro para resaltar rarezas y armas
+	_make_box_mesh(rack, Vector3(3.2, 1.82, 0.05), Vector3(0.0, 1.50, -0.08), _mat_ink)
+	# Cornisa superior Art-Deco
+	_make_box_mesh(rack, Vector3(3.72, 0.20, 0.34), Vector3(0.0, 2.56, -0.14), _mat_brass)
+	for px in [-1.72, 1.72]:
+		_make_box_mesh(rack, Vector3(0.18, 2.25, 0.26), Vector3(px, 1.50, -0.12), _mat_copper)
+
+	# 4 ranuras dinámicas (RackSlot0..3) en cuadrícula 2×2 espaciada para armas 3D en vivo
+	rack_slots.clear()
+	var slot_positions: Array[Vector3] = [
+		Vector3(-0.88, 1.92, 0.16),
+		Vector3(0.88, 1.92, 0.16),
+		Vector3(-0.88, 1.12, 0.16),
+		Vector3(0.88, 1.12, 0.16),
+	]
+	for i in range(4):
+		var sp: Vector3 = slot_positions[i]
+		# Repisa de latón individual debajo de cada arma
+		_make_box_mesh(rack, Vector3(0.95, 0.06, 0.30), Vector3(sp.x, sp.y - 0.34, 0.10), _mat_brass)
+		_make_box_mesh(rack, Vector3(0.82, 0.04, 0.22), Vector3(sp.x, sp.y - 0.30, 0.10), _mat_turquoise)
+
+		var slot: Node3D = Node3D.new()
+		slot.name = "RackSlot%d" % i
+		slot.position = sp
+		rack.add_child(slot)
+		rack_slots.append(slot)
+
+	# Colisión interactuable del estante
+	_make_interact_box(
+		rack,
+		Vector3(3.7, 2.5, 1.25),
+		Vector3(0.0, 1.25, 0.15),
+		"rack",
+		"Estante de Armas / Arsenal",
+		{},
+		"RackInteract"
+	)
+
+	var lbl: Label3D = Label3D.new()
+	lbl.text = "ARSENAL / EN VENTA"
+	lbl.font_size = 28
+	lbl.pixel_size = 0.006
+	lbl.modulate = Palette.TURQUOISE_LIGHT
+	lbl.outline_modulate = Palette.INK
+	lbl.outline_size = 8
+	lbl.position = Vector3(0.0, 2.92, 0.0)
+	rack.add_child(lbl)
+
+	# Estantería lateral de repuestos contra pared Oeste
+	var shelf: Node3D = Node3D.new()
+	shelf.name = "WestShelf"
+	add_child(shelf)
+	_make_solid_box(shelf, Vector3(0.85, 2.2, 2.8), Vector3(-6.32, 1.1, 2.4), _mat_walnut_dark, "WestShelfBody")
+	for hy in [0.9, 1.55, 2.15]:
+		_make_box_mesh(shelf, Vector3(0.92, 0.08, 2.9), Vector3(-6.32, hy, 2.4), _mat_brass)
+	# Frascos alquímicos coloridos
+	var jar_colors: Array[Color] = [Palette.CYAN_RUNE, Palette.ACID_LIME, Palette.AMBER_FIRE, Palette.MAGENTA_BILE]
+	for j in range(4):
+		var jz: float = 1.45 + float(j) * 0.62
+		var jmat: Material = MaterialFactory.make_glow(jar_colors[j], 1.7)
+		_make_cyl_mesh(shelf, 0.11, 0.13, 0.34, Vector3(-6.22, 1.77, jz), jmat, Vector3.ZERO, 8)
+		_make_cyl_mesh(shelf, 0.08, 0.08, 0.07, Vector3(-6.22, 1.96, jz), _mat_brass, Vector3.ZERO, 8)
+
+# ---------------------------------------------------------------------------
+# DETALLE INDUSTRIAL Y ENGRANAJES GIGANTES
+# ---------------------------------------------------------------------------
+func _build_workshop_flair() -> void:
+	var flair: Node3D = Node3D.new()
+	flair.name = "WorkshopFlair"
+	add_child(flair)
+
+	# Engranajes gigantes de latón/cobre en lo alto (rotación lenta y majestuosa)
+	var gear_specs: Array[Dictionary] = [
+		{"pos": Vector3(-3.8, 4.75, 4.62), "rot": Vector3(90, 0, 0), "r": 1.45, "teeth": 14, "col": Palette.BRASS, "speed": 0.28},
+		{"pos": Vector3(-1.85, 4.25, 4.66), "rot": Vector3(90, 0, 0), "r": 0.85, "teeth": 10, "col": Palette.COPPER, "speed": -0.46},
+		{"pos": Vector3(3.6, 4.7, 4.62), "rot": Vector3(90, 0, 0), "r": 1.25, "teeth": 12, "col": Palette.BRASS, "speed": -0.32},
+		{"pos": Vector3(0.0, 5.15, 0.15), "rot": Vector3(0, 0, 0), "r": 1.65, "teeth": 16, "col": Palette.BRASS, "speed": 0.16},
+		{"pos": Vector3(4.5, 4.85, -3.5), "rot": Vector3(90, 22, 0), "r": 0.95, "teeth": 11, "col": Palette.COPPER, "speed": 0.38},
+	]
+	for gs in gear_specs:
+		var pivot: Node3D = Node3D.new()
+		pivot.position = gs["pos"] as Vector3
+		pivot.rotation_degrees = gs["rot"] as Vector3
+		flair.add_child(pivot)
+
+		var gear: Node3D = ModelFactory.create_gear(float(gs["r"]), int(gs["teeth"]), gs["col"] as Color)
+		pivot.add_child(gear)
+		_gears.append({"node": gear, "speed": float(gs["speed"])})
+
+	# Gran reloj Art-Deco en pared trasera
+	var clock: Node3D = Node3D.new()
+	clock.name = "WorkshopClock"
+	clock.position = Vector3(0.0, 3.65, 4.72)
+	flair.add_child(clock)
+	_make_cyl_mesh(clock, 1.05, 1.05, 0.12, Vector3.ZERO, _mat_brass, Vector3(90, 0, 0), 20)
+	_make_cyl_mesh(clock, 0.90, 0.90, 0.14, Vector3.ZERO, _mat_wall_cream, Vector3(90, 0, 0), 20)
+	for h in range(12):
+		var ang: float = TAU * float(h) / 12.0
+		_make_box_mesh(clock, Vector3(0.06, 0.18, 0.05), Vector3(sin(ang) * 0.74, cos(ang) * 0.74, -0.09), _mat_ink, Vector3(0, 0, -rad_to_deg(ang)))
+	var hour_hand: Node3D = Node3D.new()
+	hour_hand.position = Vector3(0, 0, -0.11)
+	clock.add_child(hour_hand)
+	_make_box_mesh(hour_hand, Vector3(0.07, 0.44, 0.04), Vector3(0, 0.18, 0), _mat_ink)
+	var min_hand: Node3D = Node3D.new()
+	min_hand.position = Vector3(0, 0, -0.13)
+	clock.add_child(min_hand)
+	_make_box_mesh(min_hand, Vector3(0.045, 0.66, 0.04), Vector3(0, 0.28, 0), _mat_wall_terracotta)
+	_clock_hands = [hour_hand, min_hand]
+
+	# Tubería transversal aérea en el taller
+	_make_cyl_mesh(flair, 0.09, 0.09, 13.6, Vector3(0.0, 5.1, 3.85), _mat_copper, Vector3(0, 0, 90), 8)
+	_make_cyl_mesh(flair, 0.075, 0.075, 13.6, Vector3(0.0, 4.95, -3.55), _mat_iron, Vector3(0, 0, 90), 8)
+
+	# Barriles y cajas decorativas en las esquinas traseras (fuera del paso)
+	_make_cyl_mesh(flair, 0.42, 0.38, 0.96, Vector3(-5.8, 0.48, 3.9), _mat_walnut, Vector3.ZERO, 10)
+	_make_cyl_mesh(flair, 0.44, 0.44, 0.08, Vector3(-5.8, 0.78, 3.9), _mat_brass, Vector3.ZERO, 10)
+	_make_box_mesh(flair, Vector3(0.85, 0.85, 0.85), Vector3(2.8, 0.425, 4.05), _mat_walnut_dark, Vector3(0, 12, 0))
+	_make_box_mesh(flair, Vector3(0.62, 0.62, 0.62), Vector3(2.8, 1.16, 4.05), _mat_copper, Vector3(0, -18, 0))
+
+# ---------------------------------------------------------------------------
+# PATIO Y CALLE ECLIPSE (Z ∈ [-29, -4.4])
+# ---------------------------------------------------------------------------
+func _build_courtyard_and_street() -> void:
+	var street: Node3D = Node3D.new()
+	street.name = "StreetArena"
+	add_child(street)
+
+	# Muros laterales del callejón (X = ±12.0, Z ∈ [-29, -4.2])
+	for sx in [-1.0, 1.0]:
+		var wx: float = sx * 12.2
+		_make_solid_box(street, Vector3(0.75, 6.2, 25.0), Vector3(wx, 3.1, -16.6), _mat_stone_dark, "AlleyWall_" + ("W" if sx < 0 else "E"))
+		# Fachadas Art-Deco escalonadas y contrafuertes
+		for bz in [-7.5, -13.5, -19.5, -25.0]:
+			_make_box_mesh(street, Vector3(0.95, 7.6, 1.15), Vector3(sx * 11.95, 3.8, bz), _mat_stone)
+			_make_box_mesh(street, Vector3(1.12, 0.28, 1.32), Vector3(sx * 11.95, 5.8, bz), _mat_brass)
+			# Ventanas iluminadas en lo alto (cálidas / cian)
+			var win_col: Color = Palette.AMBER_FIRE if (int(absf(bz)) % 2 == 0) else Palette.CYAN_RUNE
+			var win_mat: Material = MaterialFactory.make_glow(win_col, 1.35)
+			_make_box_mesh(street, Vector3(0.14, 1.55, 1.3), Vector3(sx * 11.72, 4.1, bz + 2.6), _mat_brass)
+			_make_box_mesh(street, Vector3(0.10, 1.35, 1.1), Vector3(sx * 11.68, 4.1, bz + 2.6), win_mat)
+
+		# Cornisa superior continua
+		_make_box_mesh(street, Vector3(1.1, 0.34, 24.8), Vector3(sx * 11.9, 6.3, -16.6), _mat_walnut_dark)
+		# Bolardos de latón junto a la acera del taller
+		for px in [3.9, 5.4, 8.2]:
+			var bx: float = sx * px
+			_make_cyl_mesh(street, 0.12, 0.16, 0.72, Vector3(bx, 0.36, -10.55), _mat_iron, Vector3.ZERO, 8)
+			_make_cyl_mesh(street, 0.14, 0.14, 0.12, Vector3(bx, 0.75, -10.55), _mat_brass, Vector3.ZERO, 8)
+
+	# Muros fortificados que flanquean las 3 barricadas en Z = -11.5
+	var divider_spans: Array[Vector2] = [
+		Vector2(-12.0, -7.8),
+		Vector2(-4.2, -1.8),
+		Vector2(1.8, 4.2),
+		Vector2(7.8, 12.0),
+	]
+	for idx in range(divider_spans.size()):
+		var span: Vector2 = divider_spans[idx]
+		var w: float = span.y - span.x
+		var cx: float = (span.x + span.y) * 0.5
+		_make_solid_box(street, Vector3(w, 2.35, 0.72), Vector3(cx, 1.175, BARRICADE_Z), _mat_stone, "DefenseWall_%d" % idx)
+		_make_box_mesh(street, Vector3(w + 0.16, 0.22, 0.90), Vector3(cx, 2.40, BARRICADE_Z), _mat_brass)
+		_make_box_mesh(street, Vector3(w + 0.08, 0.32, 0.80), Vector3(cx, 0.16, BARRICADE_Z), _mat_stone_dark)
+
+	# Parapeto bajo al fondo de la calle (Z = -28.6) dejando el eclipse majestuoso al descubierto
+	_make_solid_box(street, Vector3(25.2, 2.0, 0.75), Vector3(0.0, 1.0, -28.6), _mat_stone_dark, "FarStreetWall")
+	_make_box_mesh(street, Vector3(25.4, 0.22, 0.92), Vector3(0.0, 2.05, -28.6), _mat_brass)
+	# Arco monumental lejano enmarcando el Eclipse (-Z)
+	for ax in [-7.6, 7.6]:
+		_make_box_mesh(street, Vector3(1.15, 8.8, 1.15), Vector3(ax, 4.4, -27.8), _mat_stone_dark)
+		_make_box_mesh(street, Vector3(1.38, 0.28, 1.38), Vector3(ax, 8.6, -27.8), _mat_brass)
+	_make_box_mesh(street, Vector3(16.6, 0.82, 1.25), Vector3(0.0, 9.0, -27.8), _mat_iron)
+	_make_box_mesh(street, Vector3(16.9, 0.20, 1.42), Vector3(0.0, 9.48, -27.8), _mat_brass)
+
+	# Silueta de reloj / arco sobre el zócalo de la calle para profundidad atmosférica
+	var far_gear: Node3D = ModelFactory.create_gear(2.2, 14, Palette.IRON)
+	far_gear.position = Vector3(0.0, 9.0, -27.2)
+	far_gear.rotation_degrees = Vector3(90, 0, 0)
+	street.add_child(far_gear)
+	_gears.append({"node": far_gear, "speed": 0.12})
+
+# ---------------------------------------------------------------------------
+# 3 BARRICADAS DESTRUIBLES (Z = -11.5, X = -6, 0, +6)
+# ---------------------------------------------------------------------------
+func _build_barricades() -> void:
+	var root: Node3D = Node3D.new()
+	root.name = "Barricades"
+	add_child(root)
+
+	barricade_nodes.clear()
+	_barricade_data.clear()
+
+	for i in range(3):
+		var gx: float = BARRICADE_XS[i]
+		var gate: Node3D = Node3D.new()
+		gate.name = "BarricadeGate%d" % i
+		gate.position = Vector3(gx, 0.0, BARRICADE_Z)
+		gate.set_meta("barricade_index", i)
+		root.add_child(gate)
+
+		# Postes laterales sólidos (siempre presentes para interacción incluso si los tablones caen!)
+		for sx in [-1.0, 1.0]:
+			_make_solid_box(gate, Vector3(0.32, 2.55, 0.56), Vector3(sx * 1.72, 1.275, 0.0), _mat_iron, "Post_%s" % ("L" if sx < 0 else "R"))
+			_make_box_mesh(gate, Vector3(0.42, 0.14, 0.66), Vector3(sx * 1.72, 2.56, 0.0), _mat_brass)
+
+		# Colisionador físico de los tablones (se desactiva cuando hp_ratio <= 0)
+		var blocker: StaticBody3D = StaticBody3D.new()
+		blocker.name = "PlankBlocker"
+		blocker.position = Vector3(0.0, 1.05, 0.0)
+		blocker.collision_layer = 1
+		blocker.collision_mask = 0
+		var bcol: CollisionShape3D = CollisionShape3D.new()
+		var bshape: BoxShape3D = BoxShape3D.new()
+		bshape.size = Vector3(3.25, 2.1, 0.42)
+		bcol.shape = bshape
+		blocker.add_child(bcol)
+		gate.add_child(blocker)
+
+		# Cuerpo interactuable siempre activo (para reparar incluso rota!)
+		var interact_label: String = "Reparar Barricada %s (o Soplete)" % BARRICADE_NAMES[i]
+		_make_interact_box(
+			gate,
+			Vector3(3.55, 2.2, 1.35),
+			Vector3(0.0, 1.1, 0.0),
+			"barricade",
+			interact_label,
+			{"barricade_index": i},
+			"BarricadeInteract%d" % i
+		)
+		# También en los postes para raycast garantizado
+		var post_area: Area3D = Area3D.new()
+		post_area.name = "BarricadeArea%d" % i
+		post_area.position = Vector3(0.0, 1.1, 0.0)
+		post_area.collision_layer = 1
+		post_area.collision_mask = 0
+		post_area.add_to_group("interactable")
+		post_area.set_meta("interact_kind", "barricade")
+		post_area.set_meta("barricade_index", i)
+		post_area.set_meta("label", interact_label)
+		var pacol: CollisionShape3D = CollisionShape3D.new()
+		var pashape: BoxShape3D = BoxShape3D.new()
+		pashape.size = Vector3(3.55, 2.2, 1.55)
+		pacol.shape = pashape
+		post_area.add_child(pacol)
+		gate.add_child(post_area)
+
+		# 5 tablones destructibles con material propio por barricada
+		var planks: Array[MeshInstance3D] = []
+		var plank_mat: ShaderMaterial = (_mat_walnut as ShaderMaterial).duplicate() as ShaderMaterial
+		var plank_ys: Array[float] = [0.36, 0.78, 1.20, 1.62, 2.02]
+		var plank_tilts: Array[float] = [-2.2, 1.6, -1.2, 2.4, -1.5]
+		for p in range(plank_ys.size()):
+			var pmi: MeshInstance3D = _make_box_mesh(
+				gate,
+				Vector3(3.38, 0.28, 0.14),
+				Vector3(0.0, plank_ys[p], 0.0 if p % 2 == 0 else 0.10),
+				plank_mat,
+				Vector3(0.0, 0.0, plank_tilts[p]),
+				"Plank%d" % p
+			)
+			# Pernos de latón
+			_make_box_mesh(pmi, Vector3(0.10, 0.10, 0.18), Vector3(-1.45, 0.0, 0.0), _mat_brass)
+			_make_box_mesh(pmi, Vector3(0.10, 0.10, 0.18), Vector3(1.45, 0.0, 0.0), _mat_brass)
+			planks.append(pmi)
+
+		# Diagonal de refuerzo
+		var brace: MeshInstance3D = _make_box_mesh(gate, Vector3(3.75, 0.18, 0.12), Vector3(0.0, 1.15, -0.11), plank_mat, Vector3(0.0, 0.0, 26.0))
+		planks.append(brace)
+
+		# Indicador luminoso superior de estado
+		var lamp_mat: StandardMaterial3D = MaterialFactory.make_glow(Palette.CYAN_RUNE, 2.2)
+		_make_cyl_mesh(gate, 0.12, 0.12, 0.18, Vector3(0.0, 2.58, 0.0), lamp_mat, Vector3.ZERO, 8)
+
+		barricade_nodes.append(gate)
+		_barricade_data.append({
+			"planks": planks,
+			"plank_mat": plank_mat,
+			"blocker_shape": bcol,
+			"lamp_mat": lamp_mat,
+		})
+
+func set_barricade_hp(index: int, hp_ratio: float) -> void:
+	if index < 0 or index >= _barricade_data.size():
+		return
+	var r: float = clampf(hp_ratio, 0.0, 1.0)
+	var data: Dictionary = _barricade_data[index]
+	var planks: Array = data["planks"] as Array
+	var plank_mat: ShaderMaterial = data["plank_mat"] as ShaderMaterial
+	var bcol: CollisionShape3D = data["blocker_shape"] as CollisionShape3D
+	var lamp_mat: StandardMaterial3D = data["lamp_mat"] as StandardMaterial3D
+
+	var total: int = planks.size()
+	var visible_count: int = 0 if r <= 0.001 else clampi(int(ceil(r * float(total))), 1, total)
+	for i in range(total):
+		(planks[i] as MeshInstance3D).visible = (i < visible_count)
+
+	# Desactivar bloqueo físico cuando la barricada se rompe (zombis y jugador cruzan)
+	bcol.set_deferred("disabled", r <= 0.001)
+
+	# Tinte de daño progresivo hacia carmesí oscuro
+	var col: Color = Palette.CRIMSON_ALERT.darkened(0.18).lerp(Palette.WALNUT, r)
+	plank_mat.set_shader_parameter("albedo_color", col)
+
+	# Lámpara superior: cian sana -> ámbar media -> carmesí crítica/rota
+	if r > 0.55:
+		lamp_mat.albedo_color = Palette.CYAN_RUNE
+		lamp_mat.emission = Palette.CYAN_RUNE
+	elif r > 0.2:
+		lamp_mat.albedo_color = Palette.AMBER_FIRE
+		lamp_mat.emission = Palette.AMBER_FIRE
+	else:
+		lamp_mat.albedo_color = Palette.CRIMSON_ALERT
+		lamp_mat.emission = Palette.CRIMSON_ALERT
+
+# ---------------------------------------------------------------------------
+# BALIZA CARMESÍ DE HORDA
+# ---------------------------------------------------------------------------
+func _build_alert_beacon() -> void:
+	var beacon: Node3D = Node3D.new()
+	beacon.name = "HordeAlertBeacon"
+	beacon.position = Vector3(0.0, 6.25, -4.85)
+	add_child(beacon)
+
+	_make_cyl_mesh(beacon, 0.34, 0.42, 0.26, Vector3(0.0, 0.13, 0.0), _mat_iron, Vector3.ZERO, 12)
+	beacon_dome_mat = MaterialFactory.make_glow(Palette.CRIMSON_ALERT, 0.55)
+	var dome_mi: MeshInstance3D = MeshInstance3D.new()
+	var sp: SphereMesh = SphereMesh.new()
+	sp.radius = 0.26
+	sp.height = 0.52
+	dome_mi.mesh = sp
+	dome_mi.material_override = beacon_dome_mat
+	dome_mi.position = Vector3(0.0, 0.34, 0.0)
+	beacon.add_child(dome_mi)
+
+	beacon_pivot = Node3D.new()
+	beacon_pivot.name = "BeaconPivot"
+	beacon_pivot.position = Vector3(0.0, 0.38, 0.0)
+	beacon.add_child(beacon_pivot)
+
+	beacon_light = SpotLight3D.new()
+	beacon_light.name = "BeaconSpot"
+	beacon_light.light_color = Palette.CRIMSON_ALERT
+	beacon_light.light_energy = 0.0
+	beacon_light.spot_range = 28.0
+	beacon_light.spot_angle = 40.0
+	beacon_light.rotation_degrees = Vector3(-18.0, 0.0, 0.0)
+	beacon_pivot.add_child(beacon_light)
+
+	beacon_omni = OmniLight3D.new()
+	beacon_omni.name = "BeaconOmni"
+	beacon_omni.light_color = Palette.CRIMSON_ALERT
+	beacon_omni.light_energy = 0.0
+	beacon_omni.omni_range = 10.0
+	beacon_omni.position = Vector3(0.0, -2.55, 0.8) # baña suavemente el arco interior
+	beacon.add_child(beacon_omni)
+
+func set_alert_beacon(active: bool) -> void:
+	_alert_active = active
+
+# ---------------------------------------------------------------------------
+# LINTERNAS ALQUÍMICAS
+# ---------------------------------------------------------------------------
+func _build_lanterns() -> void:
+	var lanterns_root: Node3D = Node3D.new()
+	lanterns_root.name = "Lanterns"
+	add_child(lanterns_root)
+
+	lantern_lights.clear()
+	var specs: Array[Dictionary] = [
+		{"pos": Vector3(-3.2, 3.35, -2.8), "col": Palette.CYAN_RUNE, "energy": 2.4, "range": 9.5},
+		{"pos": Vector3(3.2, 3.35, -2.8), "col": Palette.AMBER_FIRE, "energy": 2.2, "range": 9.0},
+		{"pos": Vector3(-4.4, 3.25, 0.0), "col": Palette.CYAN_RUNE, "energy": 2.1, "range": 8.0},
+		{"pos": Vector3(-5.8, 3.25, -4.95), "col": Palette.CYAN_RUNE, "energy": 2.0, "range": 9.5},
+		{"pos": Vector3(5.8, 3.25, -4.95), "col": Palette.CYAN_RUNE, "energy": 2.0, "range": 9.5},
+		{"pos": Vector3(-10.8, 3.6, -15.2), "col": Palette.CYAN_RUNE, "energy": 2.2, "range": 11.5},
+		{"pos": Vector3(10.8, 3.6, -15.2), "col": Palette.CYAN_RUNE, "energy": 2.2, "range": 11.5},
+		{"pos": Vector3(-10.8, 3.6, -22.8), "col": Palette.MAGENTA_BILE, "energy": 1.8, "range": 11.0},
+		{"pos": Vector3(10.8, 3.6, -22.8), "col": Palette.MAGENTA_BILE, "energy": 1.8, "range": 11.0},
+	]
+	for s in specs:
+		var p: Vector3 = s["pos"] as Vector3
+		var col: Color = s["col"] as Color
+		var energy: float = float(s["energy"])
+		var rng: float = float(s["range"])
+
+		var lnode: Node3D = ModelFactory.create_lantern(col)
+		lnode.position = p
+		lanterns_root.add_child(lnode)
+
+		var light: OmniLight3D = OmniLight3D.new()
+		light.position = p
+		light.light_color = col
+		light.light_energy = energy
+		light.omni_range = rng
+		light.omni_attenuation = 1.25
+		light.set_meta("base_energy", energy)
+		lanterns_root.add_child(light)
+		lantern_lights.append(light)
+
+# ---------------------------------------------------------------------------
+# PARTÍCULAS (CPUParticles3D — 100% compatibilidad GL/Steam Deck)
+# ---------------------------------------------------------------------------
+func _build_particles() -> void:
+	var fx: Node3D = Node3D.new()
+	fx.name = "AmbientFX"
+	add_child(fx)
+
+	# Brasas ardientes saliendo de la caldera de forja
+	var embers: CPUParticles3D = CPUParticles3D.new()
+	embers.name = "ForgeEmbers"
+	embers.position = CAULDRON_POS + Vector3(0.0, 1.32, 0.0)
+	embers.amount = 22
+	embers.lifetime = 1.8
+	embers.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	embers.emission_sphere_radius = 0.55
+	embers.direction = Vector3(0.0, 1.0, 0.0)
+	embers.spread = 22.0
+	embers.gravity = Vector3(0.0, 0.35, 0.0)
+	embers.initial_velocity_min = 0.65
+	embers.initial_velocity_max = 1.6
+	embers.scale_amount_min = 0.05
+	embers.scale_amount_max = 0.11
+	var em_mesh: BoxMesh = BoxMesh.new()
+	em_mesh.size = Vector3.ONE
+	embers.mesh = em_mesh
+	embers.material_override = MaterialFactory.make_glow(Palette.GOLD_SPARK, 3.0)
+	fx.add_child(embers)
+
+	# Motas doradas flotando bajo el lucernario del taller
+	var dust: CPUParticles3D = CPUParticles3D.new()
+	dust.name = "GoldenDustMotes"
+	dust.position = Vector3(0.0, 2.7, 0.2)
+	dust.amount = 28
+	dust.lifetime = 5.5
+	dust.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	dust.emission_box_extents = Vector3(5.0, 2.0, 3.2)
+	dust.direction = Vector3(0.2, 0.35, -0.1)
+	dust.spread = 180.0
+	dust.gravity = Vector3(0.0, 0.03, 0.0)
+	dust.initial_velocity_min = 0.04
+	dust.initial_velocity_max = 0.14
+	dust.scale_amount_min = 0.035
+	dust.scale_amount_max = 0.065
+	var d_mesh: BoxMesh = BoxMesh.new()
+	d_mesh.size = Vector3.ONE
+	dust.mesh = d_mesh
+	dust.material_override = MaterialFactory.make_glow(Palette.BRASS_BRIGHT, 1.8)
+	fx.add_child(dust)
+
+# ---------------------------------------------------------------------------
+# ANIMACIÓN DE ENGRANAJES Y RELOJ
+# ---------------------------------------------------------------------------
+func update_gears(delta: float) -> void:
+	var frame: int = Engine.get_process_frames()
+	if frame == _last_gear_frame:
+		return
+	_last_gear_frame = frame
+
+	for g in _gears:
+		var node: Node3D = g["node"] as Node3D
+		if is_instance_valid(node):
+			node.rotate_y(delta * float(g["speed"]))
+
+	if _clock_hands.size() >= 2:
+		(_clock_hands[0] as Node3D).rotate_z(-delta * 0.02)
+		(_clock_hands[1] as Node3D).rotate_z(-delta * 0.24)

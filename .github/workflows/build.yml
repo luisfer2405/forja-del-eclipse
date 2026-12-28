@@ -1,0 +1,50 @@
+name: Godot 4.8 Check & Tests
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  validate:
+    name: Validar proyecto y pruebas (Godot 4.8)
+    runs-on: ubuntu-latest
+    env:
+      GODOT_VERSION: "4.8-stable"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Instalar Godot 4.8 Linux x86_64
+        run: |
+          curl -fL "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip" -o /tmp/godot.zip
+          unzip -q /tmp/godot.zip -d /tmp/godot_extract
+          sudo mv "/tmp/godot_extract/Godot_v${GODOT_VERSION}_linux.x86_64" /usr/local/bin/godot4
+          sudo chmod +x /usr/local/bin/godot4
+          rm -rf /tmp/godot.zip /tmp/godot_extract
+          godot4 --version
+
+      - name: Importar recursos y comprobar arranque headless
+        run: |
+          set -o pipefail
+          godot4 --headless --path . --import 2>&1 | tee /tmp/godot_import.log
+          if grep -E "SCRIPT ERROR:|Parse Error:|ERROR: Failed to load script" /tmp/godot_import.log; then
+            echo "Se encontraron errores al importar recursos/scripts."
+            exit 1
+          fi
+          godot4 --headless --path . --quit 2>&1 | tee /tmp/godot_boot.log
+          if grep -E "SCRIPT ERROR:|Parse Error:|ERROR: Failed to load script" /tmp/godot_boot.log; then
+            echo "Se encontraron errores de script/compilación en el arranque."
+            exit 1
+          fi
+
+      - name: Ejecutar suite de pruebas de núcleo y economía
+        run: |
+          set -o pipefail
+          godot4 --headless --path . -s res://tests/run_tests.gd 2>&1 | tee /tmp/godot_tests.log
+          if grep -E "SCRIPT ERROR:|Parse Error:|FAIL:" /tmp/godot_tests.log; then
+            echo "Fallaron las pruebas automatizadas."
+            exit 1
+          fi
