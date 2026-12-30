@@ -1,22 +1,10 @@
 class_name ClientManager
 extends Node3D
-## Administra la fila de clientes durante el día/atardecer y asegura
-## una mezcla balanceada de reparaciones, compras, ventas y rentas.
+## Administra la fila de clientes por nivel/distrito usando los expedientes
+## de GameData (reparacion, venta, alquiler, compra, empeno, consignacion, subasta)
+## con autenticidad y pistas (tells).
 
 signal clients_updated
-
-const CLIENT_NAMES: Array[String] = [
-	"Don Mateo el Vigilante",
-	"Clara la Relojera",
-	"Capitana Lucía Vane",
-	"Sargento Borja",
-	"Nadia del Gremio",
-	"Tomás el Linternero",
-	"Doña Beatriz",
-	"Gael el Mercader",
-	"Elenora la Alquimista",
-	"Ramiro el Centinela",
-]
 
 var _world: WorkshopBuilder = null
 var _clients: Array[ClientNPC] = []
@@ -31,23 +19,43 @@ func bind_world(world: WorkshopBuilder) -> void:
 	_world = world
 
 
-func spawn_day_clients(day: int) -> void:
+func spawn_day_clients(day: int, level_id: int = -1) -> void:
 	clear_all()
-	_refresh_shop_catalog(day)
+	var lv_id: int = level_id if level_id >= 1 else GameState.current_level
+	var lv_def: Dictionary = GameData.get_level_def(lv_id)
+	_refresh_shop_catalog(day, lv_id)
 
-	var kinds: Array[String] = ["reparar", "comprar", "rentar", "vender"]
-	for i: int in range(kinds.size()):
-		var kind: String = kinds[i]
+	var allowed_deals: Array = lv_def.get("deal_types", ["reparacion", "venta", "alquiler"])
+	var queue_deals: Array[String] = []
+
+	# Garantiza hasta 4 clientes mostrando los tipos recién desbloqueados del distrito.
+	var reverse_deals: Array = allowed_deals.duplicate()
+	reverse_deals.reverse()
+	for d_v: Variant in reverse_deals:
+		if queue_deals.size() >= 4:
+			break
+		queue_deals.append(String(d_v))
+	if queue_deals.size() < 4 and not allowed_deals.is_empty():
+		var idx: int = 0
+		while queue_deals.size() < 4:
+			queue_deals.append(String(allowed_deals[idx % allowed_deals.size()]))
+			idx += 1
+
+	# En el Día 1 del Nivel 1, el primer cliente siempre coincide con el encargo de introducción.
+	if lv_id == 1 and day == 1 and not queue_deals.is_empty():
+		queue_deals[0] = "reparacion"
+
+	for i: int in range(queue_deals.size()):
+		var deal_type: String = queue_deals[i]
 		var target: Vector3 = _get_queue_pos(i)
 		var spawn_p: Vector3 = Vector3(target.x + float(i - 1) * 0.8, 0.0, -19.5 - float(i) * 1.8)
-		var c_name: String = CLIENT_NAMES[(day * 3 + i) % CLIENT_NAMES.size()]
-		var order: Dictionary = _build_order(kind, day, c_name, day == 1 and i == 0)
+		var order: Dictionary = _build_order(deal_type, lv_id, day, lv_id == 1 and day == 1 and i == 0)
+		var c_name: String = String(order.get("client_name", "Cliente"))
 		var npc: ClientNPC = ClientNPC.new()
-		npc.setup("cli_%d_%d" % [day, _next_uid], c_name, (i + day) % 5, order, spawn_p, target)
+		npc.setup("cli_%d_%d" % [day, _next_uid], c_name, (i + day + lv_id) % 5, order, spawn_p, target)
 		npc.set_is_front(i == 0)
 		_next_uid += 1
-		# El primer cliente del Día 1 aparece cerca para atención inmediata.
-		if day == 1 and i == 0:
+		if lv_id == 1 and day == 1 and i == 0:
 			npc.position = Vector3(target.x, 0.0, target.z - 0.8)
 		npc.exited.connect(_on_client_exited)
 		add_child(npc)
@@ -56,28 +64,35 @@ func spawn_day_clients(day: int) -> void:
 	clients_updated.emit()
 
 
-func _refresh_shop_catalog(day: int) -> void:
+func _refresh_shop_catalog(day: int, lv_id: int) -> void:
+	var lv_def: Dictionary = GameData.get_level_def(lv_id)
+	var rar_range: Array = lv_def.get("rarity_range", [0, 2])
+	var min_r: int = maxi(1, int(rar_range[0]))
+	var max_r: int = clampi(int(rar_range[1]), min_r, 4)
+
 	var buy_offers: Array[Dictionary] = []
 	var rent_offers: Array[Dictionary] = []
-	var max_rar: int = mini(4, 1 + int(floorf(float(day) / 2.0)))
 
-	# Ofertas de compra permanente ("propio")
 	var buy_ids: Array[String] = ["pistola_remaches", "escopeta_metralla", "ballesta_runica", "sierra_alabarda"]
-	if day >= 2:
+	if lv_id >= 2 or day >= 2:
 		buy_ids.append("canon_fosforo")
 	for idx: int in range(mini(4, buy_ids.size())):
-		var wid: String = buy_ids[(idx + maxi(0, day - 1)) % buy_ids.size()]
-		var rar: int = clampi(1 + (idx % max_rar), 1, 4)
+		var wid: String = buy_ids[(idx + maxi(0, day - 1) + lv_id - 1) % buy_ids.size()]
+		var rar: int = clampi(min_r + (idx % (max_r - min_r + 1)), 1, 4)
+		var auth: String = GameData.generate_weapon_authenticity(lv_id)
+		var tells: Dictionary = GameData.generate_tells(auth, int(lv_def.get("forgery_skill", 0)))
 		buy_offers.append({
 			"weapon_id": wid,
 			"rarity": rar,
 			"price": GameData.calc_weapon_base_value(wid, rar, 0),
+			"authenticity": auth,
+			"tells": tells,
+			"serial_number": GameData.generate_serial_number(lv_id, auth),
 		})
 
-	# Ofertas de renta temporal ("rentado") de alto poder
 	var rent_ids: Array[String] = ["escopeta_metralla", "ballesta_runica", "sierra_alabarda", "canon_fosforo"]
 	for wid: String in rent_ids:
-		var rar_r: int = clampi(2 if wid != "canon_fosforo" else 1 + mini(2, day - 1), 1, 4)
+		var rar_r: int = clampi(maxi(min_r, 2) if wid != "canon_fosforo" else max_r, 1, 4)
 		rent_offers.append({
 			"weapon_id": wid,
 			"rarity": rar_r,
@@ -97,68 +112,49 @@ func get_rent_offers() -> Array:
 	return _shop_catalog.get("rent_offers", [])
 
 
-func _build_order(kind: String, day: int, c_name: String, is_day1_intro: bool) -> Dictionary:
-	if is_day1_intro:
-		return {
-			"order_kind": "reparar",
-			"weapon_id": "escopeta_metralla",
-			"rarity": 1,
-			"durability": 32.0,
-			"payout": 115,
-			"client_name": c_name,
-			"already_in_shop": true,
-			"summary": "Escopeta de Metralla averiada · Paga 115 oro al entregar.",
-		}
-	match kind:
-		"reparar":
-			var w_id: String = GameData.WEAPON_ORDER[(day + _next_uid) % GameData.WEAPON_ORDER.size()]
-			var rar: int = clampi(1 + ((day + _next_uid) % 3), 1, 3)
-			var pay: int = 95 + rar * 45 + day * 15
-			return {
-				"order_kind": "reparar",
-				"weapon_id": w_id,
-				"rarity": rar,
-				"durability": randf_range(22.0, 48.0),
-				"payout": pay,
-				"client_name": c_name,
-				"already_in_shop": false,
-				"summary": "Reparar %s (%s) · Paga %d oro." % [
-					GameData.get_weapon_def(w_id)["name"],
-					GameData.get_rarity(rar)["name"],
-					pay,
-				],
-			}
-		"comprar":
-			var buy_list: Array = get_buy_offers()
-			var offer: Dictionary = buy_list[randi() % buy_list.size()] if not buy_list.is_empty() else {"weapon_id": "pistola_remaches", "rarity": 1, "price": 140}
-			return {
-				"order_kind": "comprar",
-				"weapon_id": String(offer["weapon_id"]),
-				"rarity": int(offer["rarity"]),
-				"price": int(offer["price"]),
-				"client_name": c_name,
-				"summary": "Vende %s permanente por %d oro." % [GameData.get_weapon_def(String(offer["weapon_id"]))["name"], int(offer["price"])],
-			}
-		"rentar":
-			var rent_list: Array = get_rent_offers()
-			var r_off: Dictionary = rent_list[randi() % rent_list.size()] if not rent_list.is_empty() else {"weapon_id": "ballesta_runica", "rarity": 2, "fee": 140, "duration_days": 1}
-			return {
-				"order_kind": "rentar",
-				"weapon_id": String(r_off["weapon_id"]),
-				"rarity": int(r_off["rarity"]),
-				"fee": int(r_off["fee"]),
-				"duration_days": int(r_off.get("duration_days", 1)),
-				"client_name": c_name,
-				"summary": "Ofrece renta de %s por %d oro/día." % [GameData.get_weapon_def(String(r_off["weapon_id"]))["name"], int(r_off["fee"])],
-			}
-		_:
-			return {
-				"order_kind": "vender",
-				"weapon_id": "llave_maza",
-				"bonus_mult": 1.12,
-				"client_name": c_name,
-				"summary": "Busca comprar tus armas propias o en venta (+12% extra).",
-			}
+func _build_order(deal_type: String, lv_id: int, day: int, is_intro: bool) -> Dictionary:
+	if is_intro:
+		var intro: Dictionary = GameData.generate_client_order(lv_id, day, "reparacion")
+		intro["weapon_id"] = "escopeta_metralla"
+		intro["weapon_name"] = "Escopeta de Metralla"
+		intro["rarity"] = 1
+		intro["durability"] = 32.0
+		intro["payout"] = 115
+		intro["client_name"] = "Don Mateo el Vigilante"
+		intro["order_kind"] = "reparar"
+		intro["already_in_shop"] = true
+		intro["summary"] = "Escopeta de Metralla averiada · Paga 115 oro al entregar."
+		return intro
+
+	var order: Dictionary = GameData.generate_client_order(lv_id, day, deal_type)
+	order["already_in_shop"] = false
+	order["inspected"] = false
+	order["bargained"] = false
+
+	# Compatibilidad retroactiva para claves order_kind esperadas por tests o código previo.
+	match deal_type:
+		"reparacion":
+			order["order_kind"] = "reparar"
+			order["summary"] = "Reparar %s (%s) · Paga %d oro." % [order["weapon_name"], GameData.get_rarity(int(order["rarity"]))["name"], int(order["payout"])]
+		"compra":
+			order["order_kind"] = "comprar"
+			order["summary"] = "Te vende %s · Pide %d oro (¡inspecciona!)." % [order["weapon_name"], int(order["asking_price"])]
+		"venta":
+			order["order_kind"] = "vender"
+			order["summary"] = "Quiere comprar de tu arsenal (+15% extra)."
+		"alquiler":
+			order["order_kind"] = "rentar"
+			order["summary"] = "Alquiler de %s · %d oro (%d día)." % [order["weapon_name"], int(order["rental_fee"]), int(order["duration_days"])]
+		"empeno":
+			order["order_kind"] = "empeno"
+			order["summary"] = "Empeña %s · Préstamo %d oro (+25%% interés)." % [order["weapon_name"], int(order["pawn_loan"])]
+		"consignacion":
+			order["order_kind"] = "consignacion"
+			order["summary"] = "Deja %s en consignación · Comisión 25%%." % order["weapon_name"]
+		"subasta":
+			order["order_kind"] = "subasta"
+			order["summary"] = "Subasta de %s · Puja base %d oro." % [order["weapon_name"], int(order["auction_min_bid"])]
+	return order
 
 
 func _get_queue_pos(index: int) -> Vector3:
@@ -179,6 +175,13 @@ func get_client_by_uid(uid: String) -> ClientNPC:
 		if is_instance_valid(c) and c.client_uid == uid:
 			return c
 	return null
+
+
+func update_client_order(uid: String, new_order: Dictionary) -> void:
+	var c: ClientNPC = get_client_by_uid(uid)
+	if c != null:
+		c.update_order(new_order)
+		clients_updated.emit()
 
 
 func get_active_orders() -> Array[Dictionary]:

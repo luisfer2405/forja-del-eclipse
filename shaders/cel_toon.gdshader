@@ -20,6 +20,10 @@ uniform float band_softness : hint_range(0.005, 0.25) = 0.035;
 uniform float halftone_strength : hint_range(0.0, 0.5) = 0.12;
 uniform float halftone_scale : hint_range(1.0, 24.0) = 6.5;
 
+uniform vec4 grading_tint : source_color = vec4(1.0, 1.0, 1.0, 1.0);
+uniform float saturation : hint_range(0.4, 1.6) = 1.05;
+uniform float rim_power : hint_range(0.3, 2.0) = 0.65;
+
 varying vec3 v_world_pos;
 
 void vertex() {
@@ -39,10 +43,12 @@ void fragment() {
 	if (use_texture) {
 		base *= texture(albedo_tex, UV).rgb;
 	}
-	ALBEDO = base;
-	ROUGHNESS = mix(0.85, 0.28, metallic_hint);
-	METALLIC = metallic_hint * 0.35;
-	SPECULAR = mix(0.25, 0.85, metallic_hint);
+	float lum = dot(base, vec3(0.299, 0.587, 0.114));
+	base = mix(vec3(lum), base, saturation) * grading_tint.rgb;
+	ALBEDO = clamp(base, vec3(0.0), vec3(1.0));
+	ROUGHNESS = mix(0.85, 0.24, metallic_hint);
+	METALLIC = metallic_hint * 0.38;
+	SPECULAR = mix(0.25, 0.90, metallic_hint);
 	EMISSION = emission_color.rgb * emission_energy;
 }
 
@@ -72,7 +78,7 @@ void light() {
 
 		// Golden Fresnel rim highlight on lit edge
 		float ndv = clamp(dot(NORMAL, VIEW), 0.0, 1.0);
-		float rim_raw = (1.0 - ndv) * pow(clamp(ndl * 0.6 + 0.5, 0.0, 1.0), 0.65);
+		float rim_raw = (1.0 - ndv) * pow(clamp(ndl * 0.6 + 0.5, 0.0, 1.0), rim_power);
 		float rim_step = smoothstep(1.0 - rim_width - 0.04, 1.0 - rim_width + 0.04, rim_raw);
 		SPECULAR_LIGHT += rim_color.rgb * rim_step * rim_amount * atten * (LIGHT_COLOR * 0.24);
 	} else {

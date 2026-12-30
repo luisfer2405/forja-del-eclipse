@@ -94,23 +94,149 @@ static func _apply_rarity_accent(root: Node3D, rarity: int, accent_pos: Vector3,
 		var halo: MeshInstance3D = _torus(root, radius * 1.55, radius * 1.72, accent_pos + Vector3(0, 0, -0.06), trim_mat, Vector3(90, 0, 0), "EclipseHalo")
 		halo.rotation_degrees = Vector3(90, 0, 22)
 
+static func _extract_tell_flags(tells: Dictionary, authenticity: String) -> Dictionary:
+	var flags: Dictionary = {
+		"seal_tilted": false,
+		"serial_bad": false,
+		"weight_off": false,
+		"rune_dim": false,
+		"brass_tint": false,
+	}
+	var any_set: bool = false
+	for key in tells.keys():
+		var val: Variant = tells[key]
+		if typeof(val) == TYPE_BOOL and flags.has(key):
+			flags[key] = bool(val)
+			if bool(val):
+				any_set = true
+		elif typeof(val) == TYPE_DICTIONARY:
+			var d: Dictionary = val as Dictionary
+			var vk: String = str(d.get("visual_key", ""))
+			if vk != "" and flags.has(vk) and bool(d.get("suspicious", false)):
+				flags[vk] = true
+				any_set = true
+	if authenticity == "falsificacion" and not any_set:
+		flags["seal_tilted"] = true
+		flags["brass_tint"] = true
+		flags["rune_dim"] = true
+	return flags
+
+static func _apply_authenticity_details(root: Node3D, weapon_id: String, authenticity: String, flags: Dictionary) -> void:
+	var is_replica: bool = (authenticity == "replica_declarada")
+	var seal_bad: bool = bool(flags.get("seal_tilted", false))
+	var serial_bad: bool = bool(flags.get("serial_bad", false))
+	var weight_off: bool = bool(flags.get("weight_off", false))
+	var rune_dim: bool = bool(flags.get("rune_dim", false))
+	var brass_bad: bool = bool(flags.get("brass_tint", false))
+
+	var seal_pos: Vector3 = Vector3(0.055, 0.05, -0.14)
+	var serial_pos: Vector3 = Vector3(-0.052, 0.03, -0.16)
+	var engrave_pos: Vector3 = Vector3(0.0, 0.095, -0.32)
+	var rune_pos: Vector3 = Vector3(0.0, 0.085, -0.26)
+	var collar_pos: Vector3 = Vector3(0.0, 0.04, -0.02)
+	var seal_r: float = 0.038
+
+	match weapon_id:
+		"llave_maza":
+			seal_pos = Vector3(0.125, 0.02, -0.74)
+			serial_pos = Vector3(-0.125, -0.01, -0.74)
+			engrave_pos = Vector3(0.0, 0.085, -0.76)
+			rune_pos = Vector3(0.0, 0.095, -0.66)
+			collar_pos = Vector3(0.0, 0.0, -0.32)
+			seal_r = 0.052
+		"pistola_remaches":
+			seal_pos = Vector3(0.048, 0.055, -0.16)
+			serial_pos = Vector3(-0.048, 0.042, -0.14)
+			engrave_pos = Vector3(0.0, 0.106, -0.18)
+			rune_pos = Vector3(0.0, 0.092, -0.05)
+			collar_pos = Vector3(0.0, 0.045, -0.24)
+			seal_r = 0.034
+		"escopeta_metralla":
+			seal_pos = Vector3(0.075, 0.05, -0.08)
+			serial_pos = Vector3(-0.075, 0.045, -0.10)
+			engrave_pos = Vector3(0.0, 0.112, -0.30)
+			rune_pos = Vector3(0.0, 0.11, -0.14)
+			collar_pos = Vector3(0.0, 0.055, -0.44)
+			seal_r = 0.042
+		"ballesta_runica":
+			seal_pos = Vector3(0.055, 0.04, -0.20)
+			serial_pos = Vector3(-0.055, 0.035, -0.22)
+			engrave_pos = Vector3(0.0, 0.086, -0.38)
+			rune_pos = Vector3(0.0, 0.115, -0.50)
+			collar_pos = Vector3(0.0, 0.03, -0.10)
+			seal_r = 0.040
+		"sierra_alabarda":
+			seal_pos = Vector3(0.036, -0.07, -0.96)
+			serial_pos = Vector3(-0.036, -0.07, -0.96)
+			engrave_pos = Vector3(0.0, 0.042, -0.70)
+			rune_pos = Vector3(0.0, 0.08, -0.98)
+			collar_pos = Vector3(0.0, 0.0, -0.52)
+			seal_r = 0.046
+		"canon_fosforo":
+			seal_pos = Vector3(0.145, 0.06, -0.22)
+			serial_pos = Vector3(-0.145, 0.05, -0.22)
+			engrave_pos = Vector3(0.0, 0.195, -0.34)
+			rune_pos = Vector3(0.0, 0.195, -0.08)
+			collar_pos = Vector3(0.0, 0.05, -0.24)
+			seal_r = 0.056
+
+	# 1. Sello del Gremio (torcido/oxidado si seal_bad; "R" si replica_declarada)
+	var seal_tex: ImageTexture = MaterialFactory.make_seal_texture(not seal_bad, is_replica)
+	var seal_col: Color = Palette.CREAM if not seal_bad else Palette.RUST.lightened(0.28)
+	var seal_mat: Material = MaterialFactory.make_toon(seal_col, 0.008, Color(0, 0, 0, 0), 0.0, 0.65, seal_tex)
+	var seal_node: MeshInstance3D = _cyl(root, seal_r, seal_r, 0.016, seal_pos + (Vector3(0.006, -0.012, 0.014) if seal_bad else Vector3.ZERO), seal_mat, Vector3(0, 0, 90) + (Vector3(24, 14, -18) if seal_bad else Vector3.ZERO), 14, "GuildSeal")
+	seal_node.set_meta("tell_key", "seal_tilted")
+
+	# 2. Placa de Número de Serie (raspada/torcida si serial_bad)
+	var serial_tex: ImageTexture = MaterialFactory.make_serial_plate_texture(not serial_bad)
+	var serial_mat: Material = MaterialFactory.make_toon(Color.WHITE if not serial_bad else Palette.BRASS_FAKE, 0.006, Color(0, 0, 0, 0), 0.0, 0.72, serial_tex)
+	var serial_node: MeshInstance3D = _box(root, Vector3(0.012, 0.036, 0.095), serial_pos + (Vector3(-0.004, -0.008, 0.01) if serial_bad else Vector3.ZERO), serial_mat, Vector3(-11, 6, 4) if serial_bad else Vector3.ZERO, "SerialPlate")
+	serial_node.set_meta("tell_key", "serial_bad")
+
+	# 3. Grabado ornamental (irregular si brass_bad)
+	var engrave_tex: ImageTexture = MaterialFactory.make_engraving_texture(not brass_bad)
+	var engrave_mat: Material = MaterialFactory.make_toon(Color.WHITE if not brass_bad else Palette.BRASS_FAKE, 0.006, Color(0, 0, 0, 0), 0.0, 0.78, engrave_tex)
+	var engrave_node: MeshInstance3D = _box(root, Vector3(0.052, 0.014, 0.22), engrave_pos, engrave_mat, Vector3(0, 5, 0) if brass_bad else Vector3.ZERO, "EngravingTrim")
+	engrave_node.set_meta("tell_key", "brass_tint")
+
+	# 4. Núcleo / Resonancia Rúnica (brillante cian si original, apagado opaco si rune_dim)
+	var rune_mat: Material
+	if rune_dim:
+		rune_mat = MaterialFactory.make_toon(Color("#3a423d"), 0.008, Palette.AMBER_FIRE, 0.18, 0.2)
+	elif is_replica:
+		rune_mat = MaterialFactory.make_glow(Palette.STEEL.lightened(0.2), 1.4, 0.006)
+	else:
+		rune_mat = MaterialFactory.make_glow(Palette.CYAN_RUNE, 3.0, 0.006)
+	var rune_node: MeshInstance3D = _sph(root, 0.028 if not rune_dim else 0.021, rune_pos, rune_mat, Vector3.ONE, 10, "RuneCore")
+	rune_node.set_meta("tell_key", "rune_dim")
+
+	# 5. Collarín de contrapeso (sólido en original, fino/desbalanceado si weight_off)
+	var collar_col: Color = Palette.BRASS_BRIGHT if (not weight_off and not brass_bad) else Palette.RUST
+	var collar_mat: Material = MaterialFactory.make_toon(collar_col, 0.008, Color(0, 0, 0, 0), 0.0, 0.8 if not weight_off else 0.35)
+	var collar_node: MeshInstance3D = _torus(root, 0.036 if weight_off else 0.044, 0.050 if weight_off else 0.068, collar_pos + (Vector3(0.012, 0.006, 0) if weight_off else Vector3.ZERO), collar_mat, Vector3(90, 0, 12 if weight_off else 0), "BalanceCollar")
+	collar_node.set_meta("tell_key", "weight_off")
+
 # ---------------------------------------------------------------------------
-# ARMAS (6 arquetipos, orientadas hacia -Z, agarre en el origen)
+# ARMAS (6 arquetipos, orientadas hacia -Z, agarre en el origen, con detalles de autenticidad)
 # ---------------------------------------------------------------------------
-static func create_weapon_mesh(weapon_id: String, rarity: int = 1) -> Node3D:
+static func create_weapon_mesh(weapon_id: String, rarity: int = 1, authenticity: String = "original", tells: Dictionary = {}) -> Node3D:
 	var root: Node3D = Node3D.new()
 	root.name = "Weapon_%s" % weapon_id
+	var flags: Dictionary = _extract_tell_flags(tells, authenticity)
+	var use_fake_brass: bool = bool(flags.get("brass_tint", false))
+	var rune_dim: bool = bool(flags.get("rune_dim", false))
 
 	var r_col: Color = Palette.rarity_color(rarity)
-	var brass_mat: Material = MaterialFactory.make_toon(Palette.BRASS, 0.012, Color(0, 0, 0, 0), 0.0, 0.82)
-	var copper_mat: Material = MaterialFactory.make_toon(Palette.COPPER, 0.012, Color(0, 0, 0, 0), 0.0, 0.72)
+	var brass_base: Color = Palette.BRASS_FAKE if use_fake_brass else (Palette.STEEL.lightened(0.08) if authenticity == "replica_declarada" else Palette.BRASS)
+	var brass_mat: Material = MaterialFactory.make_toon(brass_base, 0.012, Color(0, 0, 0, 0), 0.0, 0.45 if use_fake_brass else 0.84)
+	var copper_mat: Material = MaterialFactory.make_toon(Palette.COPPER.lerp(Palette.VERDIGRIS, 0.35) if use_fake_brass else Palette.COPPER, 0.012, Color(0, 0, 0, 0), 0.0, 0.72)
 	var iron_mat: Material = MaterialFactory.make_toon(Palette.IRON, 0.013, Color(0, 0, 0, 0), 0.0, 0.55)
 	var steel_mat: Material = MaterialFactory.make_toon(Palette.STEEL, 0.012, Color(0, 0, 0, 0), 0.0, 0.86)
 	var walnut_mat: Material = MaterialFactory.make_toon(Palette.WALNUT, 0.013, Color(0, 0, 0, 0), 0.0, 0.05)
 	var turq_mat: Material = MaterialFactory.make_toon(Palette.TURQUOISE, 0.012, Color(0, 0, 0, 0), 0.0, 0.25)
-	var r_glow: Material = MaterialFactory.make_glow(r_col, 2.1 if rarity >= 2 else 0.9, 0.006)
-	var cyan_glow: Material = MaterialFactory.make_glow(Palette.CYAN_RUNE, 2.8)
-	var amber_glow: Material = MaterialFactory.make_glow(Palette.AMBER_FIRE, 3.0)
+	var r_glow: Material = MaterialFactory.make_glow(r_col.darkened(0.55) if rune_dim else r_col, 0.65 if rune_dim else (2.1 if rarity >= 2 else 0.9), 0.006)
+	var cyan_glow: Material = MaterialFactory.make_glow(Palette.CYAN_RUNE.darkened(0.6) if rune_dim else Palette.CYAN_RUNE, 0.55 if rune_dim else 2.8)
+	var amber_glow: Material = MaterialFactory.make_glow(Palette.AMBER_FIRE.darkened(0.5) if rune_dim else Palette.AMBER_FIRE, 0.6 if rune_dim else 3.0)
 
 	match weapon_id:
 		"llave_maza":
@@ -200,10 +326,10 @@ static func create_weapon_mesh(weapon_id: String, rarity: int = 1) -> Node3D:
 			for zi in [-0.14, -0.34, -0.54]:
 				_torus(root, 0.12, 0.155, Vector3(0, 0.05, zi), copper_mat, Vector3(90, 0, 0))
 			# Cámara de fósforo verde-fósforo / cian
-			_sph(root, 0.135, Vector3(0, 0.05, -0.04), MaterialFactory.make_acid_pulse(Palette.TURQUOISE.darkened(0.45), Palette.ACID_LIME, 3.8))
+			_sph(root, 0.135, Vector3(0, 0.05, -0.04), MaterialFactory.make_acid_pulse(Palette.TURQUOISE.darkened(0.45), Palette.ACID_LIME.darkened(0.5) if rune_dim else Palette.ACID_LIME, 1.4 if rune_dim else 3.8))
 			# Boca ancha de latón con núcleo incandescente
 			_cyl(root, 0.18, 0.125, 0.18, Vector3(0, 0.05, -0.68), brass_mat, Vector3(90, 0, 0), 14)
-			_cyl(root, 0.12, 0.12, 0.04, Vector3(0, 0.05, -0.76), r_glow if rarity >= 3 else MaterialFactory.make_glow(Palette.ACID_LIME, 3.5), Vector3(90, 0, 0), 12)
+			_cyl(root, 0.12, 0.12, 0.04, Vector3(0, 0.05, -0.76), r_glow if rarity >= 3 else MaterialFactory.make_glow(Palette.ACID_LIME.darkened(0.5) if rune_dim else Palette.ACID_LIME, 0.8 if rune_dim else 3.5), Vector3(90, 0, 0), 12)
 			# Asa superior
 			_box(root, Vector3(0.05, 0.09, 0.28), Vector3(0, 0.22, -0.24), brass_mat)
 			_apply_rarity_accent(root, rarity, Vector3(0, 0.05, -0.45), 0.16)
@@ -215,6 +341,8 @@ static func create_weapon_mesh(weapon_id: String, rarity: int = 1) -> Node3D:
 			_box(root, Vector3(0.18, 0.16, 0.16), Vector3(0, 0, -0.66), brass_mat)
 			_marker(root, "Muzzle", Vector3(0, 0, -0.78))
 
+	_apply_authenticity_details(root, weapon_id, authenticity, flags)
+	root.set_meta("authenticity", authenticity)
 	return root
 
 # ---------------------------------------------------------------------------
@@ -897,5 +1025,101 @@ static func create_gear(radius: float = 0.8, teeth: int = 10, color: Color = Pal
 		var a: float = TAU * float(t) / float(maxi(4, teeth))
 		var pos: Vector3 = Vector3(cos(a) * (radius + tooth_len * 0.28), 0.0, sin(a) * (radius + tooth_len * 0.28))
 		_box(root, Vector3(tooth_len, thickness * 0.92, tooth_w), pos, mat, Vector3(0, -rad_to_deg(a), 0))
+
+	return root
+
+# ---------------------------------------------------------------------------
+# PARTÍCULAS Y MESA DE INSPECCIÓN (CPUParticles3D, 100% compatible gl_compatibility)
+# ---------------------------------------------------------------------------
+static func _make_particle_mesh(radius: float, color: Color, energy: float = 2.6) -> SphereMesh:
+	var sm: SphereMesh = SphereMesh.new()
+	sm.radius = radius
+	sm.height = radius * 2.0
+	sm.radial_segments = 6
+	sm.rings = 4
+	sm.material = MaterialFactory.make_glow(color, energy)
+	return sm
+
+static func create_sparks_particles(color: Color = Palette.GOLD_SPARK, amount: int = 18) -> CPUParticles3D:
+	var p: CPUParticles3D = CPUParticles3D.new()
+	p.name = "SparksParticles"
+	p.amount = amount
+	p.lifetime = 0.65
+	p.preprocess = 0.2
+	p.randomness = 0.45
+	p.mesh = _make_particle_mesh(0.032, color, 3.4)
+	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	p.emission_box_extents = Vector3(0.32, 0.08, 0.32)
+	p.direction = Vector3(0, 1, 0)
+	p.spread = 38.0
+	p.initial_velocity_min = 1.6
+	p.initial_velocity_max = 3.2
+	p.gravity = Vector3(0, -5.8, 0)
+	p.scale_amount_min = 0.55
+	p.scale_amount_max = 1.25
+	p.emitting = true
+	return p
+
+static func create_phosphor_particles(color: Color = Palette.ACID_LIME, amount: int = 14) -> CPUParticles3D:
+	var p: CPUParticles3D = CPUParticles3D.new()
+	p.name = "PhosphorParticles"
+	p.amount = amount
+	p.lifetime = 2.4
+	p.preprocess = 0.8
+	p.randomness = 0.6
+	p.mesh = _make_particle_mesh(0.042, color, 2.8)
+	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	p.emission_box_extents = Vector3(2.8, 0.35, 2.8)
+	p.direction = Vector3(0, 1, 0)
+	p.spread = 22.0
+	p.initial_velocity_min = 0.28
+	p.initial_velocity_max = 0.68
+	p.gravity = Vector3(0, 0.14, 0)
+	p.scale_amount_min = 0.45
+	p.scale_amount_max = 1.15
+	p.emitting = true
+	return p
+
+static func create_dust_particles(color: Color = Palette.CREAM, amount: int = 20) -> CPUParticles3D:
+	var p: CPUParticles3D = CPUParticles3D.new()
+	p.name = "DustMotes"
+	p.amount = amount
+	p.lifetime = 3.8
+	p.preprocess = 1.4
+	p.randomness = 0.75
+	p.mesh = _make_particle_mesh(0.025, color, 1.35)
+	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	p.emission_box_extents = Vector3(5.2, 1.8, 3.6)
+	p.direction = Vector3(0.25, 0.45, -0.15)
+	p.spread = 80.0
+	p.initial_velocity_min = 0.08
+	p.initial_velocity_max = 0.24
+	p.gravity = Vector3(0, 0.02, 0)
+	p.scale_amount_min = 0.4
+	p.scale_amount_max = 1.1
+	p.emitting = true
+	return p
+
+static func create_inspection_turntable(radius: float = 0.85) -> Node3D:
+	var root: Node3D = Node3D.new()
+	root.name = "InspectionTurntable"
+
+	var walnut_mat: Material = MaterialFactory.make_toon(Palette.WALNUT, 0.022, Color(0, 0, 0, 0), 0.0, 0.05, MaterialFactory.make_wood_texture(Palette.WALNUT, Palette.WALNUT_DARK))
+	var brass_mat: Material = MaterialFactory.make_toon(Palette.BRASS, 0.016, Color(0, 0, 0, 0), 0.0, 0.86)
+	var felt_mat: Material = MaterialFactory.make_toon(Color("#19384a"), 0.012, Color(0, 0, 0, 0), 0.0, 0.0)
+	var cyan_glow: Material = MaterialFactory.make_glow(Palette.CYAN_RUNE, 2.4)
+
+	# Pedestal sólido de madera y latón
+	_cyl(root, radius * 0.96, radius * 1.06, 0.86, Vector3(0, 0.43, 0), walnut_mat, Vector3.ZERO, 16)
+	_torus(root, radius * 0.88, radius * 1.02, Vector3(0, 0.88, 0), brass_mat)
+	# Tapete de terciopelo azul plano con aro luminoso de inspección
+	_cyl(root, radius * 0.86, radius * 0.88, 0.06, Vector3(0, 0.90, 0), felt_mat, Vector3.ZERO, 16)
+	_torus(root, radius * 0.72, radius * 0.77, Vector3(0, 0.935, 0), cyan_glow, Vector3.ZERO, "ScannerRing")
+	# Lupa de latón articulada decorativa en la esquina
+	_cyl(root, 0.022, 0.028, 0.44, Vector3(radius * 0.72, 1.12, -radius * 0.35), brass_mat, Vector3(12, 0, -18))
+	_torus(root, 0.14, 0.18, Vector3(radius * 0.56, 1.34, -radius * 0.30), brass_mat, Vector3(72, -18, 0))
+	_cyl(root, 0.135, 0.135, 0.018, Vector3(radius * 0.56, 1.34, -radius * 0.30), MaterialFactory.make_glow(Palette.CYAN_RUNE.lightened(0.25), 0.85), Vector3(72, -18, 0))
+	# Punto donde se monta el arma a inspeccionar
+	_marker(root, "WeaponMount", Vector3(0, 1.24, 0))
 
 	return root

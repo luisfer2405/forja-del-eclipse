@@ -37,7 +37,7 @@ func start_wave(day: int) -> void:
 	_current_day = maxi(1, day)
 	_spawn_queue.clear()
 
-	var comp: Array[Dictionary] = GameData.get_wave_composition(_current_day)
+	var comp: Array[Dictionary] = GameData.get_level_wave_composition(GameState.current_level, GameState.level_day)
 	var non_boss: Array[String] = []
 	var bosses: Array[String] = []
 	for entry: Dictionary in comp:
@@ -53,7 +53,7 @@ func start_wave(day: int) -> void:
 	_spawn_queue.append_array(bosses)
 
 	_total_in_wave = _spawn_queue.size()
-	_spawn_interval = maxf(0.55, 1.35 - float(_current_day - 1) * 0.12)
+	_spawn_interval = maxf(0.50, 1.32 - float(GameState.current_level - 1) * 0.12 - float(GameState.level_day - 1) * 0.08)
 	_spawn_timer = 0.45
 	_wave_active = true
 	_active_boss = null
@@ -144,14 +144,22 @@ func _spawn_next_zombie() -> void:
 	var z_id: String = _spawn_queue.pop_front()
 	var lane_idx: int = randi_range(0, 2)
 	var spawn_pos: Vector3 = Vector3(float(lane_idx - 1) * 6.0, 0.0, -25.8)
-	if _world != null and not _world.zombie_spawns.is_empty():
+	if z_id == "asediador" and _world != null:
+		lane_idx = 1
+		spawn_pos = _world.boss_spawn
+	elif _world != null and not _world.zombie_spawns.is_empty():
 		lane_idx = randi_range(0, _world.zombie_spawns.size() - 1)
 		spawn_pos = _world.zombie_spawns[lane_idx]
-	spawn_pos.x += randf_range(-1.4, 1.4)
-	spawn_pos.z += randf_range(-1.2, 0.8)
+		spawn_pos.x += randf_range(-1.4, 1.4)
+		spawn_pos.z += randf_range(-1.2, 0.8)
 
 	var z: ZombieEnemy = ZombieEnemy.new()
 	z.setup(z_id, _current_day, _world, _player, lane_idx)
+	if z.is_boss:
+		var lv_def: Dictionary = GameData.get_level_def(GameState.current_level)
+		var b_mult: float = float(lv_def.get("boss_hp_mult", 1.0))
+		z.max_hp *= b_mult
+		z.hp = z.max_hp
 	z.position = spawn_pos
 	z.died.connect(_on_zombie_died)
 	z.hit_barricade.connect(_on_zombie_hit_barricade)
@@ -164,6 +172,7 @@ func _spawn_next_zombie() -> void:
 	if z.is_boss:
 		_active_boss = z
 		sfx_requested.emit("eclipse_horn")
+		spawn_death_burst(spawn_pos + Vector3(0.0, 1.6, 0.0), Palette.MAGENTA_BILE, 2.2)
 		boss_updated.emit(true, z.display_name, z.hp, z.max_hp)
 
 

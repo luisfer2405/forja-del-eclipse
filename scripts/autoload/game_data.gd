@@ -336,21 +336,345 @@ const OWNERSHIP_LABELS: Dictionary = {
 	"rentado": "RENTADO",
 	"en_venta": "EN VENTA",
 	"cliente_reparar": "CLIENTE",
+	"empeno": "EMPEÑO",
+	"consignacion": "CONSIG.",
+	"subasta": "SUBASTA",
 }
 
 const PHASE_LABELS: Dictionary = {
 	"title": "INICIO",
+	"map": "MAPA",
 	"day": "TALLER",
 	"dusk": "ATARDECER",
 	"night": "NOCHE HORDA",
 	"dawn": "AMANECER",
+	"level_complete": "NIVEL COMPLETO",
 	"gameover": "CAÍDO",
+}
+
+const LEVEL_ORDER: Array[int] = [1, 2, 3, 4, 5]
+
+const LEVELS: Dictionary = {
+	1: {
+		"id": 1,
+		"name": "Barrio del Yunque",
+		"subtitle": "Taller clásico de latón cálido",
+		"description": "Distrito inicial del gremio. Domina reparación, venta y alquiler antes de la horda.",
+		"palette_id": "yunque",
+		"days": 3,
+		"deal_types": ["reparacion", "venta", "alquiler"],
+		"forgery_rate": 0.0,
+		"replica_rate": 0.08,
+		"forgery_skill": 0,
+		"goal_gold": 420,
+		"goal_rep": 30,
+		"goal_nights": 3,
+		"starting_gold": 260,
+		"horde_mult": 0.85,
+		"boss_on_final_night": true,
+		"boss_id": "asediador",
+		"boss_hp_mult": 0.85,
+		"rarity_range": [0, 2],
+		"accent_color": "#d9a441",
+		"map_pos": Vector2(0.16, 0.62),
+	},
+	2: {
+		"id": 2,
+		"name": "Mercado de Cobre",
+		"subtitle": "Toldos turquesa y trato callejero",
+		"description": "Se abren compras y empeños. ¡Cuidado! Circulan falsificaciones burdas.",
+		"palette_id": "cobre",
+		"days": 3,
+		"deal_types": ["reparacion", "venta", "alquiler", "compra", "empeno"],
+		"forgery_rate": 0.25,
+		"replica_rate": 0.15,
+		"forgery_skill": 1,
+		"goal_gold": 680,
+		"goal_rep": 60,
+		"goal_nights": 3,
+		"starting_gold": 340,
+		"horde_mult": 1.05,
+		"boss_on_final_night": true,
+		"boss_id": "asediador",
+		"boss_hp_mult": 1.0,
+		"rarity_range": [1, 3],
+		"accent_color": "#2ea89c",
+		"map_pos": Vector2(0.35, 0.36),
+	},
+	3: {
+		"id": 3,
+		"name": "Muelles de Fósforo",
+		"subtitle": "Niebla cian, faroles y contrabando",
+		"description": "Llegan consignaciones a comisión y copias de calidad media traídas por contrabandistas.",
+		"palette_id": "fosforo",
+		"days": 3,
+		"deal_types": ["reparacion", "venta", "alquiler", "compra", "empeno", "consignacion"],
+		"forgery_rate": 0.35,
+		"replica_rate": 0.15,
+		"forgery_skill": 2,
+		"goal_gold": 980,
+		"goal_rep": 95,
+		"goal_nights": 3,
+		"starting_gold": 420,
+		"horde_mult": 1.25,
+		"boss_on_final_night": true,
+		"boss_id": "asediador",
+		"boss_hp_mult": 1.25,
+		"rarity_range": [1, 3],
+		"accent_color": "#28d6e6",
+		"map_pos": Vector2(0.56, 0.64),
+	},
+	4: {
+		"id": 4,
+		"name": "Catedral de Engranajes",
+		"subtitle": "Vitrales magenta, oro y pujas",
+		"description": "Subastas nocturnas y encargos nobles. Solo un ojo experto distingue falsificaciones finas.",
+		"palette_id": "catedral",
+		"days": 3,
+		"deal_types": ["reparacion", "venta", "alquiler", "compra", "empeno", "consignacion", "subasta"],
+		"forgery_rate": 0.42,
+		"replica_rate": 0.15,
+		"forgery_skill": 3,
+		"goal_gold": 1400,
+		"goal_rep": 135,
+		"goal_nights": 3,
+		"starting_gold": 520,
+		"horde_mult": 1.45,
+		"boss_on_final_night": true,
+		"boss_id": "asediador",
+		"boss_hp_mult": 1.5,
+		"rarity_range": [2, 4],
+		"accent_color": "#d946ef",
+		"map_pos": Vector2(0.74, 0.33),
+	},
+	5: {
+		"id": 5,
+		"name": "Ciudadela del Eclipse",
+		"subtitle": "Eclipse total y juicio final",
+		"description": "Todas las mecánicas bajo el eclipse eterno. Enfréntate al Asediador definitivo.",
+		"palette_id": "ciudadela",
+		"days": 3,
+		"deal_types": ["reparacion", "venta", "alquiler", "compra", "empeno", "consignacion", "subasta"],
+		"forgery_rate": 0.48,
+		"replica_rate": 0.12,
+		"forgery_skill": 4,
+		"goal_gold": 2000,
+		"goal_rep": 185,
+		"goal_nights": 3,
+		"starting_gold": 640,
+		"horde_mult": 1.7,
+		"boss_on_final_night": true,
+		"boss_id": "asediador",
+		"boss_hp_mult": 2.0,
+		"rarity_range": [2, 4],
+		"accent_color": "#ffcf56",
+		"map_pos": Vector2(0.88, 0.56),
+	},
+}
+
+const DEAL_ORDER: Array[String] = [
+	"reparacion",
+	"venta",
+	"alquiler",
+	"compra",
+	"empeno",
+	"consignacion",
+	"subasta",
+]
+
+const DEAL_TYPES: Dictionary = {
+	"reparacion": {
+		"id": "reparacion",
+		"name": "Reparación",
+		"short": "REPARAR",
+		"color": "#d9a441",
+		"icon": "🔧",
+		"summary": "Encargo con calidad mínima (≥75%) y plazo. Ganas oro y reputación.",
+	},
+	"venta": {
+		"id": "venta",
+		"name": "Venta",
+		"short": "VENDER",
+		"color": "#2ecc71",
+		"icon": "💰",
+		"summary": "Cliente compra de tu arsenal. Vender falsa como original arriesga multa del Inspector.",
+	},
+	"alquiler": {
+		"id": "alquiler",
+		"name": "Alquiler",
+		"short": "ALQUILAR",
+		"color": "#38bdf8",
+		"icon": "⏳",
+		"summary": "Arma temporal con plazo. Reparar ≥80% a tiempo da -10% descuento; si no, MULTA.",
+	},
+	"compra": {
+		"id": "compra",
+		"name": "Compra",
+		"short": "COMPRAR",
+		"color": "#f59e0b",
+		"icon": "🛒",
+		"summary": "Cliente te vende un arma. Inspecciona antes de pagar precio de original.",
+	},
+	"empeno": {
+		"id": "empeno",
+		"name": "Empeño",
+		"short": "EMPEÑO",
+		"color": "#b93d32",
+		"icon": "⚖",
+		"summary": "Prestas oro con interés. Si el cliente no vuelve a tiempo, el arma es tuya.",
+	},
+	"consignacion": {
+		"id": "consignacion",
+		"name": "Consignación",
+		"short": "CONSIG.",
+		"color": "#14b8a6",
+		"icon": "📜",
+		"summary": "Vendes el arma del cliente en tu estante y cobras una comisión sin invertir oro.",
+	},
+	"subasta": {
+		"id": "subasta",
+		"name": "Subasta / Encargo",
+		"short": "SUBASTA",
+		"color": "#d946ef",
+		"icon": "🔨",
+		"summary": "Pieza noble de alta rareza con pujas nocturnas. Gran ganancia o fraude grave.",
+	},
+}
+
+const AUTHENTICITY_TYPES: Dictionary = {
+	"original": {
+		"id": "original",
+		"name": "Original del Gremio",
+		"short": "ORIGINAL",
+		"color": "#2ecc71",
+		"value_mult": 1.0,
+		"cert_mult": 1.25,
+		"wear_mult": 1.0,
+		"jam_chance": 0.0,
+	},
+	"replica_declarada": {
+		"id": "replica_declarada",
+		"name": "Réplica Declarada",
+		"short": "RÉPLICA",
+		"color": "#38bdf8",
+		"value_mult": 0.55,
+		"cert_mult": 1.05,
+		"wear_mult": 1.25,
+		"jam_chance": 0.0,
+	},
+	"falsificacion": {
+		"id": "falsificacion",
+		"name": "Falsificación",
+		"short": "FALSA",
+		"color": "#e63946",
+		"value_mult": 0.25,
+		"cert_mult": 1.0,
+		"wear_mult": 2.0,
+		"jam_chance": 0.14,
+	},
+}
+
+const TELL_ORDER: Array[String] = [
+	"sello_gremio",
+	"numero_serie",
+	"peso",
+	"resonancia_runica",
+	"acabado",
+]
+
+const TELL_DEFS: Dictionary = {
+	"sello_gremio": {
+		"id": "sello_gremio",
+		"name": "Sello del Gremio",
+		"visual_key": "seal_tilted",
+		"authentic_text": "Cuño del Gremio nítido, centrado y con doble reborde de latón.",
+		"replica_text": "Marca de réplica legal claramente troquelada en la base.",
+		"fake_texts": [
+			"Sello inclinado y borroso; falta el contorno de eclipse.",
+			"Cuño troquelado al revés con muesca irregular.",
+			"El ángulo del sello difiere por pocos grados respecto al patrón oficial.",
+		],
+	},
+	"numero_serie": {
+		"id": "numero_serie",
+		"name": "Número de Serie",
+		"visual_key": "serial_bad",
+		"authentic_text": "Serie registrada en los libros del gremio con dígito de control válido.",
+		"replica_text": "Prefijo 'REP' reglamentario de taller autorizado.",
+		"fake_texts": [
+			"Número de serie duplicado o fuera del rango de forja.",
+			"Dígito de control inválido y grabado poco profundo.",
+			"Doble remarcaje bajo la placa: serie original raspada.",
+		],
+	},
+	"peso": {
+		"id": "peso",
+		"name": "Peso y Balance",
+		"visual_key": "weight_off",
+		"authentic_text": "Equilibrio exacto con núcleo de acero templado reglamentario.",
+		"replica_text": "Ligero desvío de peso propio de aleación comercial.",
+		"fake_texts": [
+			"Demasiado liviana: hueca en el interior o rellena de plomo barato.",
+			"Centro de gravedad torcido hacia la culata.",
+			"Vibración metálica apagada al golpear suavemente el lomo.",
+		],
+	},
+	"resonancia_runica": {
+		"id": "resonancia_runica",
+		"name": "Resonancia Rúnica",
+		"visual_key": "rune_dim",
+		"authentic_text": "Pulso de fósforo uniforme y armónico bajo el escáner.",
+		"replica_text": "Trazado rúnico decorativo sin carga activa completa.",
+		"fake_texts": [
+			"Runas apagadas o pintadas con pigmento verde común.",
+			"Resonancia inestable que chisporrotea y se corta.",
+			"Eco rúnico débil con olor acre a fósforo diluido.",
+		],
+	},
+	"acabado": {
+		"id": "acabado",
+		"name": "Acabado y Grabado",
+		"visual_key": "brass_tint",
+		"authentic_text": "Latón bruñido original con filigrana continua de Art-Deco.",
+		"replica_text": "Esmalte moderno liso sin pátina de forja.",
+		"fake_texts": [
+			"Baño de latón verdoso que se descascara en los bordes.",
+			"Tornillos modernos ocultos bajo grabados desalineados.",
+			"Sutil diferencia de tono en la aleación cerca de las juntas.",
+		],
+	},
+}
+
+const CLIENT_NAMES_BY_LEVEL: Dictionary = {
+	1: ["Don Mateo el Vigilante", "Clara Tornillo", "Braulio de Yunque", "Inés Remache"],
+	2: ["Mercader Ramiro", "Sora la Buhonera", "Tadeo Cobre", "Nadia del Toldo"],
+	3: ["Capitán Salitre", "Vespera del Muelle", "Corredor Báltico", "Greta Niebla"],
+	4: ["Archidiácono Válvula", "Condesa Astrolabio", "Maestro Péndulo", "Dama Vitral"],
+	5: ["Heraldo del Eclipse", "Inquisidor Ceniza", "Oráculo de Latón", "Soberano Cero"],
 }
 
 
 func get_rarity(tier: int) -> Dictionary:
 	var idx: int = clampi(tier, 0, RARITIES.size() - 1)
 	return RARITIES[idx]
+
+
+func get_level_def(level_id: int) -> Dictionary:
+	if LEVELS.has(level_id):
+		return LEVELS[level_id]
+	return LEVELS[1]
+
+
+func get_deal_def(deal_type: String) -> Dictionary:
+	if DEAL_TYPES.has(deal_type):
+		return DEAL_TYPES[deal_type]
+	return DEAL_TYPES["reparacion"]
+
+
+func get_authenticity_def(auth: String) -> Dictionary:
+	if AUTHENTICITY_TYPES.has(auth):
+		return AUTHENTICITY_TYPES[auth]
+	return AUTHENTICITY_TYPES["original"]
 
 
 func get_weapon_def(weapon_id: String) -> Dictionary:
@@ -445,6 +769,35 @@ func calc_weapon_base_value(weapon_id: String, rarity: int, overclock: int = 0) 
 	return maxi(10, int(roundf(base_price * rar_mult * oc_mult)))
 
 
+func calc_authenticity_value_mult(weapon_inst: Dictionary) -> float:
+	var auth_id: String = String(weapon_inst.get("authenticity", "original"))
+	var auth_def: Dictionary = get_authenticity_def(auth_id)
+	var mult: float = float(auth_def.get("value_mult", 1.0))
+	if bool(weapon_inst.get("certified", false)) and auth_id != "falsificacion":
+		mult = float(auth_def.get("cert_mult", mult))
+	return mult
+
+
+func calc_jam_chance(weapon_inst: Dictionary) -> float:
+	var auth_id: String = String(weapon_inst.get("authenticity", "original"))
+	var auth_def: Dictionary = get_authenticity_def(auth_id)
+	var base_jam: float = float(auth_def.get("jam_chance", 0.0))
+	if base_jam <= 0.0:
+		return 0.0
+	var max_dur: float = maxf(float(weapon_inst.get("max_durability", 100.0)), 1.0)
+	var dur_ratio: float = clampf(float(weapon_inst.get("durability", max_dur)) / max_dur, 0.0, 1.0)
+	var worn_bonus: float = (1.0 - dur_ratio) * 0.14
+	return clampf(base_jam + worn_bonus, 0.0, 0.45)
+
+
+func roll_weapon_jam(weapon_inst: Dictionary, rng: RandomNumberGenerator = null) -> bool:
+	var chance: float = calc_jam_chance(weapon_inst)
+	if chance <= 0.0:
+		return false
+	var r: float = rng.randf() if rng != null else randf()
+	return r < chance
+
+
 func calc_discounted_price(price: int, discount_active: bool) -> int:
 	if not discount_active:
 		return maxi(0, price)
@@ -513,7 +866,104 @@ func calc_sale_offer(weapon_inst: Dictionary, base_offer: int = -1) -> int:
 	var max_dur: float = maxf(float(weapon_inst.get("max_durability", 100.0)), 1.0)
 	var cond: float = clampf(dur / max_dur, 0.0, 1.0)
 	var cond_mult: float = 0.40 + cond * 0.60
-	return maxi(15, int(roundf(float(val) * cond_mult)))
+	var auth_mult: float = 1.0
+	if base_offer <= 0:
+		auth_mult = calc_authenticity_value_mult(weapon_inst)
+	elif bool(weapon_inst.get("certified", false)) and String(weapon_inst.get("authenticity", "original")) != "falsificacion":
+		auth_mult = float(get_authenticity_def(String(weapon_inst.get("authenticity", "original"))).get("cert_mult", 1.0))
+	return maxi(15, int(roundf(float(val) * cond_mult * auth_mult)))
+
+
+func generate_weapon_authenticity(level_id: int, rng: RandomNumberGenerator = null) -> String:
+	var lv: Dictionary = get_level_def(level_id)
+	var fake_rate: float = float(lv.get("forgery_rate", 0.0))
+	var rep_rate: float = float(lv.get("replica_rate", 0.0))
+	var r: float = rng.randf() if rng != null else randf()
+	if r < fake_rate:
+		return "falsificacion"
+	if r < fake_rate + rep_rate:
+		return "replica_declarada"
+	return "original"
+
+
+func generate_serial_number(level_id: int, authenticity: String = "original", rng: RandomNumberGenerator = null) -> String:
+	var num: int = rng.randi_range(100, 998) if rng != null else randi_range(100, 998)
+	var prefix: String = "FE"
+	if authenticity == "replica_declarada":
+		prefix = "REP"
+	elif authenticity == "falsificacion":
+		var bad_prefixes: Array[String] = ["FX", "FE", "00", "EF"]
+		var idx: int = rng.randi_range(0, bad_prefixes.size() - 1) if rng != null else randi_range(0, bad_prefixes.size() - 1)
+		prefix = bad_prefixes[idx]
+		num = num * 10 + 9
+		return "%s-%d-%04d" % [prefix, level_id, num % 10000]
+	var check: int = (num + level_id * 7) % 10
+	return "%s-%d-%03d%d" % [prefix, level_id, num, check]
+
+
+func generate_tells(authenticity: String, forgery_skill: int = 1, rng: RandomNumberGenerator = null) -> Dictionary:
+	var out: Dictionary = {}
+	var susp_indices: Dictionary = {}
+	if authenticity == "falsificacion":
+		var skill: int = clampi(forgery_skill, 0, 4)
+		# Burda (1): 4-5 pistas sospechosas; Media (2): 3; Experta (3): 2; Maestra (4): 1-2.
+		var count: int = 4
+		if skill <= 1:
+			count = 4
+		elif skill == 2:
+			count = 3
+		elif skill == 3:
+			count = 2
+		else:
+			count = 1 if (rng.randf() if rng != null else randf()) < 0.45 else 2
+		var pool: Array[String] = TELL_ORDER.duplicate()
+		for i: int in range(pool.size() - 1, 0, -1):
+			var j: int = rng.randi_range(0, i) if rng != null else randi_range(0, i)
+			var tmp: String = pool[i]
+			pool[i] = pool[j]
+			pool[j] = tmp
+		for k: int in range(mini(count, pool.size())):
+			susp_indices[pool[k]] = true
+
+	for tell_id: String in TELL_ORDER:
+		var def: Dictionary = TELL_DEFS[tell_id]
+		var is_susp: bool = susp_indices.has(tell_id)
+		var text: String = String(def["authentic_text"])
+		if authenticity == "replica_declarada":
+			text = String(def["replica_text"])
+		elif is_susp:
+			var fakes: Array = def["fake_texts"]
+			var f_idx: int = clampi(forgery_skill - 1, 0, fakes.size() - 1) if forgery_skill > 0 else 0
+			text = String(fakes[f_idx])
+		out[tell_id] = {
+			"suspicious": is_susp,
+			"text": text,
+			"revealed": false,
+			"visual_key": String(def["visual_key"]),
+		}
+	return out
+
+
+func get_tell_visual_flags(tells: Dictionary) -> Dictionary:
+	var flags: Dictionary = {
+		"seal_tilted": false,
+		"serial_bad": false,
+		"weight_off": false,
+		"rune_dim": false,
+		"brass_tint": false,
+	}
+	for tell_id: String in TELL_ORDER:
+		var entry: Variant = tells.get(tell_id, null)
+		if entry is Dictionary:
+			var d: Dictionary = entry as Dictionary
+			var v_key: String = String(d.get("visual_key", TELL_DEFS[tell_id]["visual_key"]))
+			flags[v_key] = bool(d.get("suspicious", false))
+	return flags
+
+
+func calc_inspection_time(level_id: int, tool_bonus: float = 0.0) -> float:
+	var base_sec: float = 20.0 - float(clampi(level_id, 1, 5) - 1) * 2.0
+	return maxf(8.0, base_sec + tool_bonus * 6.0)
 
 
 func make_weapon_instance(
@@ -539,14 +989,94 @@ func make_weapon_instance(
 		"durability": max_dur,
 		"max_durability": max_dur,
 		"ownership": ownership,
+		"deal_type": "",
 		"rental_due_day": rental_due_day,
 		"repaired_on_time": false,
+		"repair_due_day": -1,
 		"quirk": "",
 		"base_value": base_val,
 		"buy_price": paid,
 		"asking_price": base_val,
 		"client_payout": 0,
 		"client_name": "",
+		"authenticity": "original",
+		"tells": generate_tells("original", 0),
+		"inspected": false,
+		"revealed_tells_count": 0,
+		"certified": false,
+		"serial_number": generate_serial_number(1, "original"),
+		"pawn_loan": 0,
+		"pawn_due_day": -1,
+		"pawn_interest_rate": 0.25,
+		"consignment_commission": 0.25,
+		"consignment_target_price": base_val,
+		"consignment_due_day": -1,
+		"auction_min_bid": base_val,
+		"auction_current_bid": base_val,
+		"auction_due_day": -1,
+		"reported_fraud": false,
+	}
+
+
+## Genera un expediente de cliente adaptado al nivel y a sus deal_types habilitados.
+func generate_client_order(level_id: int, day_num: int, forced_deal: String = "", rng: RandomNumberGenerator = null) -> Dictionary:
+	var lv: Dictionary = get_level_def(level_id)
+	var allowed: Array = lv.get("deal_types", ["reparacion", "venta", "alquiler"])
+	var deal_type: String = forced_deal
+	if deal_type.is_empty() or not DEAL_TYPES.has(deal_type):
+		var d_idx: int = rng.randi_range(0, allowed.size() - 1) if rng != null else randi_range(0, allowed.size() - 1)
+		deal_type = String(allowed[d_idx])
+	var rar_range: Array = lv.get("rarity_range", [0, 2])
+	var min_r: int = int(rar_range[0])
+	var max_r: int = int(rar_range[1])
+	var rarity: int = rng.randi_range(min_r, max_r) if rng != null else randi_range(min_r, max_r)
+	if deal_type == "subasta":
+		rarity = maxi(rarity, 3)
+	var w_idx: int = rng.randi_range(0, WEAPON_ORDER.size() - 1) if rng != null else randi_range(0, WEAPON_ORDER.size() - 1)
+	var w_id: String = WEAPON_ORDER[w_idx]
+	var w_def: Dictionary = get_weapon_def(w_id)
+	var auth: String = "original"
+	if deal_type in ["compra", "empeno", "consignacion", "subasta"]:
+		auth = generate_weapon_authenticity(level_id, rng)
+	var skill: int = int(lv.get("forgery_skill", 0))
+	var tells: Dictionary = generate_tells(auth, skill, rng)
+	var serial: String = generate_serial_number(level_id, auth, rng)
+	var names: Array = CLIENT_NAMES_BY_LEVEL.get(level_id, CLIENT_NAMES_BY_LEVEL[1])
+	var n_idx: int = rng.randi_range(0, names.size() - 1) if rng != null else randi_range(0, names.size() - 1)
+	var client_name: String = String(names[n_idx])
+	var base_val: int = calc_weapon_base_value(w_id, rarity, 0)
+	var fee: int = calc_rental_fee(w_id, rarity)
+	var ask_price: int = int(roundf(float(base_val) * (0.85 if auth == "original" else (0.55 if auth == "replica_declarada" else 0.90))))
+	var loan_offer: int = maxi(40, int(roundf(float(base_val) * 0.45)))
+	var deal_def: Dictionary = get_deal_def(deal_type)
+	return {
+		"deal_type": deal_type,
+		"deal_name": String(deal_def["name"]),
+		"deal_short": String(deal_def["short"]),
+		"deal_color": String(deal_def["color"]),
+		"deal_icon": String(deal_def["icon"]),
+		"client_name": client_name,
+		"weapon_id": w_id,
+		"weapon_name": String(w_def["name"]),
+		"rarity": rarity,
+		"base_value": base_val,
+		"asking_price": ask_price,
+		"price": ask_price,
+		"rental_fee": fee,
+		"duration_days": 1 if deal_type == "alquiler" else 2,
+		"durability": float(w_def.get("durability", 100.0)) * (0.35 if deal_type == "reparacion" else 0.92),
+		"payout": maxi(80, int(roundf(float(base_val) * 0.42))),
+		"offer_mult": 1.15 if deal_type == "venta" else 1.0,
+		"pawn_loan": loan_offer,
+		"pawn_interest_rate": 0.25,
+		"consignment_commission": 0.25,
+		"consignment_target_price": int(roundf(float(base_val) * 1.12)),
+		"auction_min_bid": int(roundf(float(base_val) * 0.72)),
+		"authenticity": auth,
+		"tells": tells,
+		"serial_number": serial,
+		"level_id": level_id,
+		"created_day": day_num,
 	}
 
 
@@ -565,6 +1095,51 @@ func get_wave_composition(day: int) -> Array[Dictionary]:
 	if d % 3 == 0:
 		wave.append({"id": "asediador", "count": maxi(1, int(floorf(float(d) / 6.0)) + 1)})
 	return wave
+
+
+## Oleada escalada por distrito (1..5) y día del nivel (1..3).
+func get_level_wave_composition(level_id: int, level_day: int) -> Array[Dictionary]:
+	var lv: Dictionary = get_level_def(level_id)
+	var mult: float = float(lv.get("horde_mult", 1.0))
+	var d: int = clampi(level_day, 1, int(lv.get("days", 3)))
+	var wave: Array[Dictionary] = []
+	var walkers: int = maxi(4, int(roundf((3.0 + float(d) * 2.0 + float(level_id)) * mult)))
+	wave.append({"id": "caminante", "count": walkers})
+	if d >= 2 or level_id >= 2:
+		wave.append({"id": "corredor", "count": maxi(1, int(roundf((float(d) + float(level_id) * 0.5) * mult)))})
+	if d >= 2 or level_id >= 3:
+		wave.append({"id": "bruto", "count": maxi(1, int(roundf(float(d + level_id - 1) * 0.45 * mult)))})
+	if level_id >= 2 and d >= 2 or level_id >= 3:
+		wave.append({"id": "escupidor", "count": maxi(1, int(roundf(float(d + level_id - 2) * 0.42 * mult)))})
+	if bool(lv.get("boss_on_final_night", true)) and d >= int(lv.get("days", 3)):
+		wave.append({
+			"id": String(lv.get("boss_id", "asediador")),
+			"count": 1,
+			"hp_mult": float(lv.get("boss_hp_mult", 1.0)),
+		})
+	return wave
+
+
+## Calcula estrellas (1..3) al completar un distrito.
+func calc_level_stars(
+	level_id: int,
+	gold_val: int,
+	rep_val: int,
+	nights_survived: int,
+	fines_count: int,
+	frauds_count: int
+) -> int:
+	var lv: Dictionary = get_level_def(level_id)
+	var nights_ok: bool = nights_survived >= int(lv.get("goal_nights", 3))
+	if not nights_ok:
+		return 0
+	var stars: int = 1
+	var goals_met: bool = gold_val >= int(lv.get("goal_gold", 420)) and rep_val >= int(lv.get("goal_rep", 30))
+	if goals_met:
+		stars = 2
+	if goals_met and fines_count == 0 and frauds_count == 0:
+		stars = 3
+	return stars
 
 
 func roll_zombie_drop(zombie_id: String, rng: RandomNumberGenerator = null) -> String:
@@ -589,3 +1164,4 @@ func total_parts_count(parts_dict: Dictionary) -> int:
 	for k: String in PART_ORDER:
 		sum += int(parts_dict.get(k, 0))
 	return sum
+

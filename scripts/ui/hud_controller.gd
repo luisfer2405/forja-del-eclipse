@@ -1,14 +1,17 @@
 class_name HudController
 extends CanvasLayer
 ## Interfaz Art-Deco "Tinta, Latón y Fósforo" construida 100% en código GDScript.
-## Incluye pantalla de título, HUD activo (1P/3P, piezas, -10% desc., hotbar 1–6),
-## Libro de Comercio (4 pestañas), Yunque/Overclock con minijuego de aguja,
-## Estante/Arsenal, Reporte del Amanecer y Pausa / Game Over.
+## Fase 2: Mapa de 5 distritos con estrellas, HUD de objetivos, cartas de expediente
+## por deal_type (7 tipos), Mesa de Inspección 3D interactiva con escáner y tells,
+## fin de nivel con estrellas y 100% español.
 
 signal new_game_requested
 signal continue_requested
+signal map_requested
+signal level_selected(level_id: int)
 signal start_night_requested
 signal next_day_requested
+signal complete_level_requested
 signal toggle_camera_requested
 signal toggle_mute_requested
 signal save_requested
@@ -16,6 +19,10 @@ signal modal_state_changed(is_open: bool)
 signal sfx_requested(sound_name: String)
 signal rack_updated
 signal client_resolved(client_uid: String)
+signal client_order_updated(client_uid: String, order: Dictionary)
+signal inspection_opened(context: Dictionary)
+signal inspection_closed
+signal inspection_rotate_delta(yaw_rad: float)
 
 const COL_INK: Color = Color("#140f1a")
 const COL_PANEL: Color = Color(0.118, 0.090, 0.149, 0.94)
@@ -39,10 +46,12 @@ var _hud_root: Control = null
 var _damage_flash: ColorRect = null
 var _flash_alpha: float = 0.0
 
-# HUD Superior Izquierdo
+# HUD Superior Izquierdo (Estado + Objetivos del Distrito)
+var _lbl_level: Label = null
 var _lbl_day: Label = null
 var _lbl_phase: Label = null
 var _lbl_gold: Label = null
+var _lbl_goals: Label = null
 var _hp_bar: ProgressBar = null
 var _lbl_hp: Label = null
 var _barricade_bars: Array[ProgressBar] = []
@@ -53,6 +62,7 @@ var _discount_badge: PanelContainer = null
 var _btn_cam: Button = null
 var _btn_mute: Button = null
 var _btn_night: Button = null
+var _btn_map: Button = null
 
 # HUD Horda / Jefe
 var _wave_banner: PanelContainer = null
@@ -82,8 +92,9 @@ var _is_reloading: bool = false
 # Modales
 var _modal_backdrop: ColorRect = null
 var _modal_container: Control = null
-var _active_modal: String = "" # "" | "counter" | "workbench" | "rack" | "dawn" | "pause" | "gameover"
-var _counter_tab: String = "reparar"
+var _inspection_overlay: Control = null
+var _active_modal: String = "" # "" | "map" | "counter" | "workbench" | "rack" | "inspection" | "dawn" | "level_complete" | "pause" | "gameover"
+var _counter_tab: String = "expedientes"
 var _selected_workbench_uid: String = ""
 
 # Minijuego de Overclock (aguja oscilante)
@@ -96,7 +107,16 @@ var _gauge_status_lbl: Label = null
 var _btn_gauge_strike: Button = null
 var _last_oc_result: String = ""
 
-# Datos externos inyectados por Main
+# Estado de Mesa de Inspección 3D
+var _inspect_ctx: Dictionary = {}
+var _inspect_time_left: float = 0.0
+var _inspect_time_max: float = 20.0
+var _inspect_timer_bar: ProgressBar = null
+var _inspect_timer_lbl: Label = null
+var _inspect_dragging: bool = false
+var _inspect_last_x: float = 0.0
+
+# Datos externos
 var _client_manager: ClientManager = null
 
 
@@ -115,7 +135,7 @@ func _ready() -> void:
 	GameState.phase_changed.connect(_on_phase_changed)
 	GameState.weapon_changed.connect(_refresh_hud)
 	GameState.notification.connect(show_toast)
-	GameState.discount_earned.connect(func() -> void: show_toast("¡DESCUENTO 10% GANADO PARA TU PRÓXIMA COMPRA/RENTA!", "gold"))
+	GameState.discount_earned.connect(func() -> void: show_toast("¡DESCUENTO 10% GANADO PARA TU PRÓXIMA COMPRA/ALQUILER!", "gold"))
 
 	_on_phase_changed(GameState.phase)
 	_refresh_hud()
@@ -156,12 +176,14 @@ func _make_button(text: String, accent: Color = COL_BRASS, min_w: int = 0) -> Bu
 		b.custom_minimum_size = Vector2(min_w, 34)
 	else:
 		b.custom_minimum_size = Vector2(0, 32)
-	b.add_theme_font_size_override("font_size", 14)
+	b.add_theme_font_size_override("font_size", 13)
 	b.add_theme_color_override("font_color", COL_CREAM)
 	b.add_theme_color_override("font_hover_color", COL_INK)
+	b.add_theme_color_override("font_focus_color", COL_BRASS_BRIGHT)
 	b.add_theme_color_override("font_disabled_color", Color(0.55, 0.50, 0.58, 0.75))
 	b.add_theme_stylebox_override("normal", _make_style(COL_CARD, accent, 2, 5, 2))
 	b.add_theme_stylebox_override("hover", _make_style(accent, COL_BRASS_BRIGHT, 2, 5, 2))
+	b.add_theme_stylebox_override("focus", _make_style(COL_CARD.lightened(0.08), COL_BRASS_BRIGHT, 3, 5, 2))
 	b.add_theme_stylebox_override("pressed", _make_style(accent.darkened(0.25), COL_CREAM, 2, 5, 1))
 	b.add_theme_stylebox_override("disabled", _make_style(Color(0.11, 0.09, 0.13, 0.65), Color(0.35, 0.30, 0.40), 1, 5, 0))
 	b.pressed.connect(func() -> void: sfx_requested.emit("ui_click"))
@@ -183,6 +205,13 @@ func _make_progress_bar(fill_col: Color, height: int = 12) -> ProgressBar:
 	pb.add_theme_stylebox_override("background", bg)
 	pb.add_theme_stylebox_override("fill", fill)
 	return pb
+
+
+func _make_stars_text(stars: int) -> String:
+	var s: String = ""
+	for i: int in range(3):
+		s += "★ " if i < stars else "☆ "
+	return s.strip_edges()
 
 
 func _build_damage_flash() -> void:
@@ -208,7 +237,7 @@ func _build_title_overlay() -> void:
 	_title_overlay.add_child(center)
 
 	var card: PanelContainer = PanelContainer.new()
-	card.custom_minimum_size = Vector2(620, 0)
+	card.custom_minimum_size = Vector2(680, 0)
 	card.add_theme_stylebox_override("panel", _make_style(COL_PANEL, COL_BRASS, 3, 12, 8))
 	center.add_child(card)
 
@@ -224,12 +253,12 @@ func _build_title_overlay() -> void:
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(title)
 
-	var sub: Label = _make_label("Taller de Armas & Asedio · Kingmaker's Garage", 18, COL_CREAM, true)
+	var sub: Label = _make_label("5 Distritos · Expedientes de Armas · Falsificaciones & Asedio", 17, COL_CREAM, true)
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(sub)
 
 	var tagline: Label = _make_label(
-		"Repara, compra, vende y renta armas de día.\nDefiende el taller contra la horda bioluminiscente de noche.",
+		"Inspecciona armas originales y falsas, gestiona 7 tipos de contratos\ny defiende cada distrito contra la horda bioluminiscente.",
 		14, COL_MUTED
 	)
 	tagline.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -237,18 +266,24 @@ func _build_title_overlay() -> void:
 
 	var btn_row: HBoxContainer = HBoxContainer.new()
 	btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	btn_row.add_theme_constant_override("separation", 18)
+	btn_row.add_theme_constant_override("separation", 14)
 	v.add_child(btn_row)
 
-	var btn_new: Button = _make_button("  NUEVA PARTIDA  ", COL_BRASS_BRIGHT, 210)
-	btn_new.custom_minimum_size = Vector2(210, 48)
-	btn_new.add_theme_font_size_override("font_size", 17)
+	var btn_new: Button = _make_button("  NUEVA PARTIDA  ", COL_BRASS_BRIGHT, 190)
+	btn_new.custom_minimum_size = Vector2(190, 48)
+	btn_new.add_theme_font_size_override("font_size", 16)
 	btn_new.pressed.connect(func() -> void: new_game_requested.emit())
 	btn_row.add_child(btn_new)
 
-	_btn_continue = _make_button("  CONTINUAR  ", COL_CYAN, 180)
-	_btn_continue.custom_minimum_size = Vector2(180, 48)
-	_btn_continue.add_theme_font_size_override("font_size", 17)
+	var btn_map: Button = _make_button("  MAPA DE DISTRITOS  ", COL_VIOLET, 210)
+	btn_map.custom_minimum_size = Vector2(210, 48)
+	btn_map.add_theme_font_size_override("font_size", 16)
+	btn_map.pressed.connect(func() -> void: map_requested.emit())
+	btn_row.add_child(btn_map)
+
+	_btn_continue = _make_button("  CONTINUAR  ", COL_CYAN, 170)
+	_btn_continue.custom_minimum_size = Vector2(170, 48)
+	_btn_continue.add_theme_font_size_override("font_size", 16)
 	_btn_continue.pressed.connect(func() -> void: continue_requested.emit())
 	btn_row.add_child(_btn_continue)
 
@@ -256,7 +291,7 @@ func _build_title_overlay() -> void:
 	controls_bar.add_theme_stylebox_override("panel", _make_style(COL_DARK, COL_BRASS.darkened(0.3), 1, 6, 0))
 	v.add_child(controls_bar)
 	var ctl_lbl: Label = _make_label(
-		"WASD Mover  ·  V: 1P/3P  ·  E: Interactuar  ·  1–6: Equipo  ·  R: Recargar  ·  N: Iniciar Noche",
+		"WASD Mover · V: 1P/3P · E: Interactuar · 1–6: Equipo · R: Recargar · Tab: Arsenal · N: Noche",
 		13, COL_CREAM
 	)
 	ctl_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -272,26 +307,32 @@ func _build_hud() -> void:
 	# --- PANEL SUPERIOR IZQUIERDO ---
 	var tl: PanelContainer = PanelContainer.new()
 	tl.position = Vector2(14, 14)
-	tl.custom_minimum_size = Vector2(290, 0)
+	tl.custom_minimum_size = Vector2(325, 0)
 	tl.add_theme_stylebox_override("panel", _make_style(COL_PANEL, COL_BRASS, 2, 8, 4))
 	_hud_root.add_child(tl)
 
 	var tl_v: VBoxContainer = VBoxContainer.new()
-	tl_v.add_theme_constant_override("separation", 5)
+	tl_v.add_theme_constant_override("separation", 4)
 	tl.add_child(tl_v)
 
+	_lbl_level = _make_label("NIVEL 1 · BARRIO DEL YUNQUE", 12, COL_CYAN, true)
+	tl_v.add_child(_lbl_level)
+
 	var top_line: HBoxContainer = HBoxContainer.new()
-	top_line.add_theme_constant_override("separation", 10)
+	top_line.add_theme_constant_override("separation", 8)
 	tl_v.add_child(top_line)
-	_lbl_day = _make_label("DÍA 1", 18, COL_BRASS_BRIGHT, true)
+	_lbl_day = _make_label("DÍA 1", 17, COL_BRASS_BRIGHT, true)
 	top_line.add_child(_lbl_day)
-	_lbl_phase = _make_label("DÍA", 14, COL_EMERALD, true)
+	_lbl_phase = _make_label("TALLER", 13, COL_EMERALD, true)
 	top_line.add_child(_lbl_phase)
 	var spacer: Control = Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top_line.add_child(spacer)
-	_lbl_gold = _make_label("260 ORO", 17, COL_BRASS_BRIGHT, true)
+	_lbl_gold = _make_label("260 ORO", 16, COL_BRASS_BRIGHT, true)
 	top_line.add_child(_lbl_gold)
+
+	_lbl_goals = _make_label("Meta: Oro 260/420 · Rep 0/30 · Noches 0/3", 11, COL_CREAM)
+	tl_v.add_child(_lbl_goals)
 
 	var hp_row: HBoxContainer = HBoxContainer.new()
 	hp_row.add_theme_constant_override("separation", 8)
@@ -299,7 +340,7 @@ func _build_hud() -> void:
 	_lbl_hp = _make_label("HP 100", 12, COL_CREAM)
 	_lbl_hp.custom_minimum_size = Vector2(56, 0)
 	hp_row.add_child(_lbl_hp)
-	_hp_bar = _make_progress_bar(COL_CRIMSON, 13)
+	_hp_bar = _make_progress_bar(COL_CRIMSON, 12)
 	_hp_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hp_row.add_child(_hp_bar)
 
@@ -317,8 +358,8 @@ func _build_hud() -> void:
 	# --- PANEL SUPERIOR DERECHO ---
 	var tr_wrap: VBoxContainer = VBoxContainer.new()
 	tr_wrap.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	tr_wrap.position = Vector2(-360, 14)
-	tr_wrap.custom_minimum_size = Vector2(346, 0)
+	tr_wrap.position = Vector2(-380, 14)
+	tr_wrap.custom_minimum_size = Vector2(366, 0)
 	tr_wrap.add_theme_constant_override("separation", 6)
 	_hud_root.add_child(tr_wrap)
 
@@ -326,7 +367,7 @@ func _build_hud() -> void:
 	tr.add_theme_stylebox_override("panel", _make_style(COL_PANEL, COL_BRASS, 2, 8, 4))
 	tr_wrap.add_child(tr)
 
-	_lbl_parts = _make_label("⚙ 6   🧪 3   ▤ 4   ✦ 1", 14, COL_CREAM, true)
+	_lbl_parts = _make_label("Engr 6 · Tubos 3 · Lám 4 · Núcl 1", 13, COL_CREAM, true)
 	_lbl_parts.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	tr.add_child(_lbl_parts)
 
@@ -337,19 +378,23 @@ func _build_hud() -> void:
 
 	_discount_badge = PanelContainer.new()
 	_discount_badge.add_theme_stylebox_override("panel", _make_style(COL_BRASS, COL_INK, 2, 6, 3))
-	_discount_badge.add_child(_make_label("★ -10% DESC. ★", 12, COL_INK))
+	_discount_badge.add_child(_make_label("★ -10% ★", 11, COL_INK))
 	_discount_badge.visible = false
 	ctrl_row.add_child(_discount_badge)
+
+	_btn_map = _make_button("MAPA", COL_BRASS)
+	_btn_map.pressed.connect(func() -> void: map_requested.emit())
+	ctrl_row.add_child(_btn_map)
 
 	_btn_night = _make_button("N · NOCHE", COL_VIOLET)
 	_btn_night.pressed.connect(func() -> void: start_night_requested.emit())
 	ctrl_row.add_child(_btn_night)
 
-	_btn_cam = _make_button("1P", COL_CYAN, 52)
+	_btn_cam = _make_button("1P", COL_CYAN, 48)
 	_btn_cam.pressed.connect(func() -> void: toggle_camera_requested.emit())
 	ctrl_row.add_child(_btn_cam)
 
-	_btn_mute = _make_button("♪", COL_BRASS, 40)
+	_btn_mute = _make_button("♪", COL_BRASS, 38)
 	_btn_mute.pressed.connect(func() -> void: toggle_mute_requested.emit())
 	ctrl_row.add_child(_btn_mute)
 
@@ -358,7 +403,7 @@ func _build_hud() -> void:
 	tc.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	tc.position = Vector2(0, 14)
 	tc.offset_left = 360
-	tc.offset_right = -380
+	tc.offset_right = -395
 	tc.alignment = BoxContainer.ALIGNMENT_CENTER
 	tc.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	tc.add_theme_constant_override("separation", 6)
@@ -415,8 +460,8 @@ func _build_hud() -> void:
 	_prompt_panel.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
 	_prompt_panel.anchor_left = 0.5
 	_prompt_panel.anchor_right = 0.5
-	_prompt_panel.offset_left = -200
-	_prompt_panel.offset_right = 200
+	_prompt_panel.offset_left = -205
+	_prompt_panel.offset_right = 205
 	_prompt_panel.offset_top = -156
 	_prompt_panel.offset_bottom = -112
 	_prompt_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
@@ -442,7 +487,7 @@ func _build_hud() -> void:
 	_scan_panel.visible = false
 	_hud_root.add_child(_scan_panel)
 
-	# --- FEED DE NOTIFICACIONES (TOASTS) ---
+	# --- FEED DE NOTIFICACIONES ---
 	_toast_box = VBoxContainer.new()
 	_toast_box.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
 	_toast_box.position = Vector2(-360, -130)
@@ -467,7 +512,7 @@ func _build_hud() -> void:
 	_hotbar_slots.clear()
 	for i: int in range(6):
 		var slot_p: PanelContainer = PanelContainer.new()
-		slot_p.custom_minimum_size = Vector2(138 if i >= 4 else 112, 82)
+		slot_p.custom_minimum_size = Vector2(142 if i >= 4 else 112, 82)
 		slot_p.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		slot_p.add_theme_stylebox_override("panel", _make_style(COL_PANEL, COL_BRASS.darkened(0.35), 2, 6, 3))
 		hb.add_child(slot_p)
@@ -477,13 +522,34 @@ func _build_hud() -> void:
 func _build_modal_layer() -> void:
 	_modal_backdrop = ColorRect.new()
 	_modal_backdrop.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_modal_backdrop.color = Color(0.05, 0.03, 0.08, 0.65)
+	_modal_backdrop.color = Color(0.05, 0.03, 0.08, 0.68)
 	_modal_backdrop.visible = false
 	add_child(_modal_backdrop)
 
 	_modal_container = CenterContainer.new()
 	_modal_container.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_modal_backdrop.add_child(_modal_container)
+
+	# Overlay transparente para la Mesa de Inspección 3D (deja el centro completamente despejado!)
+	_inspection_overlay = Control.new()
+	_inspection_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_inspection_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	_inspection_overlay.visible = false
+	_inspection_overlay.gui_input.connect(_on_inspection_overlay_input)
+	add_child(_inspection_overlay)
+
+
+func _on_inspection_overlay_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var mb: InputEventMouseButton = event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			_inspect_dragging = mb.pressed
+			_inspect_last_x = mb.position.x
+	elif event is InputEventMouseMotion and _inspect_dragging:
+		var mm: InputEventMouseMotion = event as InputEventMouseMotion
+		var dx: float = mm.position.x - _inspect_last_x
+		_inspect_last_x = mm.position.x
+		inspection_rotate_delta.emit(dx * 0.012)
 
 
 func _process(delta: float) -> void:
@@ -500,7 +566,6 @@ func _process(delta: float) -> void:
 		if _scan_timer <= 0.0 and _scan_panel != null:
 			_scan_panel.visible = false
 
-	# Toasts expiran solos
 	var keep_toasts: Array[Dictionary] = []
 	for t: Dictionary in _toasts:
 		var node: Node = t["node"] as Node
@@ -513,7 +578,6 @@ func _process(delta: float) -> void:
 			keep_toasts.append(t)
 	_toasts = keep_toasts
 
-	# Minijuego de aguja oscilante en el yunque
 	if _active_modal == "workbench" and _gauge_active and _gauge_needle != null and _gauge_track != null:
 		_gauge_pos += _gauge_dir * delta * 1.45
 		if _gauge_pos >= 1.0:
@@ -524,6 +588,18 @@ func _process(delta: float) -> void:
 			_gauge_dir = 1.0
 		var usable_w: float = maxf(10.0, _gauge_track.size.x - _gauge_needle.size.x)
 		_gauge_needle.position.x = _gauge_pos * usable_w
+
+	if _active_modal == "inspection":
+		if _inspect_time_left > 0.0:
+			_inspect_time_left = maxf(0.0, _inspect_time_left - delta)
+			if _inspect_timer_bar != null:
+				_inspect_timer_bar.value = _inspect_time_left
+			if _inspect_timer_lbl != null:
+				_inspect_timer_lbl.text = "Tiempo escáner: %.1fs" % _inspect_time_left
+		if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+			inspection_rotate_delta.emit(-delta * 1.9)
+		if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+			inspection_rotate_delta.emit(delta * 1.9)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -554,7 +630,7 @@ func flash_damage() -> void:
 func set_interact_prompt(text: String) -> void:
 	if _prompt_panel == null or _lbl_prompt == null:
 		return
-	if text.is_empty() or not _active_modal.is_empty() or GameState.phase == "title":
+	if text.is_empty() or not _active_modal.is_empty() or GameState.phase == "title" or GameState.phase == "map":
 		_prompt_panel.visible = false
 	else:
 		_lbl_prompt.text = text
@@ -624,13 +700,15 @@ func update_boss_hud(active: bool, boss_name: String, hp: float, max_hp: float) 
 func _on_phase_changed(new_phase: String) -> void:
 	var on_title: bool = (new_phase == "title")
 	_title_overlay.visible = on_title
-	_hud_root.visible = not on_title
+	_hud_root.visible = not on_title and new_phase != "map" and new_phase != "level_complete"
 	if _btn_continue != null:
-		var can_cont: bool = GameState.has_save()
-		_btn_continue.visible = true
-		_btn_continue.disabled = not can_cont
+		_btn_continue.disabled = not GameState.has_save()
 
-	if new_phase == "dawn":
+	if new_phase == "map":
+		open_modal("map")
+	elif new_phase == "level_complete":
+		open_modal("level_complete")
+	elif new_phase == "dawn":
 		open_modal("dawn")
 	elif new_phase == "gameover":
 		open_modal("gameover")
@@ -647,7 +725,14 @@ func _on_phase_changed(new_phase: String) -> void:
 func _refresh_hud() -> void:
 	if _lbl_day == null:
 		return
-	_lbl_day.text = "DÍA %d" % GameState.day
+	var obj: Dictionary = GameState.get_level_objectives_status()
+	var lv_def: Dictionary = GameData.get_level_def(GameState.current_level)
+	_lbl_level.text = "N%d · %s  %s" % [
+		GameState.current_level,
+		String(lv_def.get("name", "Distrito")).to_upper(),
+		_make_stars_text(int(obj.get("projected_stars", 1))),
+	]
+	_lbl_day.text = "DÍA %d" % GameState.level_day
 	var p_label: String = String(GameData.PHASE_LABELS.get(GameState.phase, GameState.phase.to_upper()))
 	_lbl_phase.text = p_label
 	match GameState.phase:
@@ -658,6 +743,11 @@ func _refresh_hud() -> void:
 		_: _lbl_phase.add_theme_color_override("font_color", COL_CRIMSON)
 
 	_lbl_gold.text = "%d ORO" % GameState.gold
+	_lbl_goals.text = "Meta: Oro %d/%d · Rep %d/%d · Noches %d/%d" % [
+		int(obj.get("gold_cur", GameState.gold)), int(obj.get("gold_goal", 420)),
+		int(obj.get("rep_cur", GameState.reputation)), int(obj.get("rep_goal", 30)),
+		int(obj.get("nights_cur", 0)), int(obj.get("nights_goal", 3)),
+	]
 	_lbl_hp.text = "HP %.0f" % GameState.player_hp
 	_hp_bar.max_value = GameState.max_player_hp
 	_hp_bar.value = GameState.player_hp
@@ -666,7 +756,7 @@ func _refresh_hud() -> void:
 		_barricade_bars[i].max_value = 100.0
 		_barricade_bars[i].value = GameState.barricades[i]
 
-	_lbl_parts.text = "Engr %d  ·  Tubos %d  ·  Lám %d  ·  Núcl %d" % [
+	_lbl_parts.text = "Engr %d · Tubos %d · Lám %d · Núcl %d" % [
 		int(GameState.parts.get("engranajes", 0)),
 		int(GameState.parts.get("tubos", 0)),
 		int(GameState.parts.get("laminas", 0)),
@@ -676,6 +766,7 @@ func _refresh_hud() -> void:
 	_btn_cam.text = "3P" if GameState.is_third_person else "1P"
 	_btn_mute.text = "🔇" if GameState.muted else "♪"
 	_btn_night.visible = (GameState.phase == "day" or GameState.phase == "dusk")
+	_btn_map.visible = (GameState.phase == "day" or GameState.phase == "dusk")
 
 	_refresh_hotbar()
 
@@ -696,10 +787,8 @@ func _refresh_hotbar() -> void:
 			var t_id: String = GameData.TOOL_ORDER[i]
 			var t_def: Dictionary = GameData.get_tool_def(t_id)
 			is_selected = (GameState.active_slot_type == "tool" and GameState.active_tool_id == t_id)
-			var hdr: Label = _make_label("[%d] HERRAM." % (i + 1), 10, COL_MUTED)
-			v.add_child(hdr)
-			var nm: Label = _make_label(String(t_def.get("short_name", t_id)), 14, Color(String(t_def.get("color", "#f4ecd8"))), true)
-			v.add_child(nm)
+			v.add_child(_make_label("[%d] HERRAM." % (i + 1), 10, COL_MUTED))
+			v.add_child(_make_label(String(t_def.get("short_name", t_id)), 14, Color(String(t_def.get("color", "#f4ecd8"))), true))
 			var hint: String = "Suelda Barr." if t_id == "soplete_alquimico" else ("Inspecc." if t_id == "escaner_fosforo" else "Taller/Golpe")
 			v.add_child(_make_label(hint, 10, COL_MUTED))
 		else:
@@ -724,7 +813,8 @@ func _refresh_hotbar() -> void:
 
 				var w_def: Dictionary = GameData.get_weapon_def(String(w.get("id", "llave_maza")))
 				var oc_txt: String = " +%d" % int(w.get("overclock", 0)) if int(w.get("overclock", 0)) > 0 else ""
-				v.add_child(_make_label(String(w_def.get("short_name", w["name"])) + oc_txt, 13, Palette.rarity_color(int(w.get("rarity", 1))), true))
+				var fake_mark: String = " ⚠" if (bool(w.get("inspected", false)) and String(w.get("authenticity", "original")) == "falsificacion") else ""
+				v.add_child(_make_label(String(w_def.get("short_name", w["name"])) + oc_txt + fake_mark, 13, Palette.rarity_color(int(w.get("rarity", 1))), true))
 
 				var dur: float = float(w.get("durability", 0.0))
 				var max_d: float = maxf(1.0, float(w.get("max_durability", 100.0)))
@@ -757,12 +847,30 @@ func get_active_modal() -> String:
 	return _active_modal
 
 
+func open_inspection(context: Dictionary) -> void:
+	_inspect_ctx = context.duplicate(true)
+	_inspect_time_max = GameData.calc_inspection_time(GameState.current_level, GameState.inspection_tool_bonus)
+	_inspect_time_left = _inspect_time_max
+	open_modal("inspection")
+	inspection_opened.emit(_inspect_ctx)
+
+
 func open_modal(modal_name: String) -> void:
+	var was_inspection: bool = (_active_modal == "inspection")
 	_active_modal = modal_name
 	_gauge_active = false
 	_last_oc_result = ""
-	_modal_backdrop.visible = true
 	_prompt_panel.visible = false
+	if modal_name == "inspection":
+		_modal_backdrop.visible = false
+		_inspection_overlay.visible = true
+		_hud_root.visible = false
+	else:
+		_inspection_overlay.visible = false
+		_modal_backdrop.visible = true
+		if was_inspection:
+			inspection_closed.emit()
+		_hud_root.visible = (GameState.phase != "title" and GameState.phase != "map" and GameState.phase != "level_complete")
 	modal_state_changed.emit(true)
 	_rebuild_active_modal()
 
@@ -770,11 +878,18 @@ func open_modal(modal_name: String) -> void:
 func close_modal() -> void:
 	if _active_modal.is_empty():
 		return
+	var was_inspection: bool = (_active_modal == "inspection")
 	_active_modal = ""
 	_gauge_active = false
 	_modal_backdrop.visible = false
+	_inspection_overlay.visible = false
 	for c: Node in _modal_container.get_children():
 		c.queue_free()
+	for c: Node in _inspection_overlay.get_children():
+		c.queue_free()
+	if was_inspection:
+		inspection_closed.emit()
+	_hud_root.visible = (GameState.phase != "title" and GameState.phase != "map" and GameState.phase != "level_complete")
 	modal_state_changed.emit(false)
 	_refresh_hud()
 
@@ -782,11 +897,16 @@ func close_modal() -> void:
 func _rebuild_active_modal() -> void:
 	for c: Node in _modal_container.get_children():
 		c.queue_free()
+	for c: Node in _inspection_overlay.get_children():
+		c.queue_free()
 	match _active_modal:
+		"map": _build_map_modal()
 		"counter": _build_counter_modal()
 		"workbench": _build_workbench_modal()
 		"rack": _build_rack_modal()
+		"inspection": _build_inspection_overlay()
 		"dawn": _build_dawn_modal()
+		"level_complete": _build_level_complete_modal()
 		"pause": _build_pause_modal()
 		"gameover": _build_gameover_modal()
 
@@ -817,27 +937,118 @@ func _make_modal_frame(title_text: String, accent: Color, width: int = 860, clos
 		close_b.pressed.connect(close_modal)
 		hdr.add_child(close_b)
 
-	var sep: HSeparator = HSeparator.new()
-	v.add_child(sep)
+	v.add_child(HSeparator.new())
 	return v
 
 
-# --- 1. LIBRO DE COMERCIO (Mostrador) ---
+# ============================================================
+# 1. MAPA DE LA CIUDAD (5 DISTRITOS)
+# ============================================================
+func _build_map_modal() -> void:
+	var can_close: bool = (GameState.phase != "map")
+	var v: VBoxContainer = _make_modal_frame("🗺 MAPA DE LA CIUDAD · CAMPAÑA (5 DISTRITOS)", COL_BRASS_BRIGHT, 980, can_close)
+
+	var sub: Label = _make_label("Elige un distrito para gestionar tu forja, detectar falsificaciones y sobrevivir 3 noches.", 13, COL_MUTED)
+	v.add_child(sub)
+
+	var grid: GridContainer = GridContainer.new()
+	grid.columns = 5
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 10)
+	v.add_child(grid)
+
+	var first_btn: Button = null
+	for lv_id: int in GameData.LEVEL_ORDER:
+		var lv: Dictionary = GameData.get_level_def(lv_id)
+		var unlocked: bool = GameState.is_level_unlocked(lv_id)
+		var stars: int = GameState.get_level_stars(lv_id)
+		var accent: Color = Color(String(lv.get("accent_color", "#d9a441"))) if unlocked else Color("#463d52")
+
+		var card: PanelContainer = PanelContainer.new()
+		card.custom_minimum_size = Vector2(180, 290)
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		card.add_theme_stylebox_override("panel", _make_style(COL_CARD if unlocked else COL_DARK, accent, 3 if lv_id == GameState.current_level else 2, 8, 4))
+		grid.add_child(card)
+
+		var cv: VBoxContainer = VBoxContainer.new()
+		cv.add_theme_constant_override("separation", 6)
+		card.add_child(cv)
+
+		var num_lbl: Label = _make_label("DISTRITO %d" % lv_id, 11, accent, true)
+		num_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		cv.add_child(num_lbl)
+
+		var name_lbl: Label = _make_label(String(lv.get("name", "")), 14, COL_CREAM if unlocked else COL_MUTED, true)
+		name_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		name_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		name_lbl.custom_minimum_size = Vector2(0, 38)
+		cv.add_child(name_lbl)
+
+		var st_lbl: Label = _make_label(_make_stars_text(stars) if unlocked else "🔒 BLOQUEADO", 16 if unlocked else 12, COL_BRASS_BRIGHT if stars > 0 else COL_MUTED, true)
+		st_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		cv.add_child(st_lbl)
+
+		var desc: Label = _make_label(
+			"Oro meta: %d\nRep meta: %d\nFalsas: %.0f%%\nNoches: %d" % [
+				int(lv.get("goal_gold", 400)),
+				int(lv.get("goal_rep", 30)),
+				float(lv.get("forgery_rate", 0.0)) * 100.0,
+				int(lv.get("goal_nights", 3)),
+			],
+			11, COL_CREAM if unlocked else COL_MUTED
+		)
+		desc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		cv.add_child(desc)
+
+		var icons_txt: String = ""
+		for dt_v: Variant in lv.get("deal_types", []):
+			icons_txt += Palette.get_deal_icon(String(dt_v)) + " "
+		var ic_lbl: Label = _make_label(icons_txt.strip_edges(), 13, accent)
+		ic_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		cv.add_child(ic_lbl)
+
+		var sp: Control = Control.new()
+		sp.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		cv.add_child(sp)
+
+		var btn_play: Button = _make_button("JUGAR" if unlocked else "BLOQUEADO", accent)
+		btn_play.disabled = not unlocked
+		var target_id: int = lv_id
+		btn_play.pressed.connect(func() -> void:
+			sfx_requested.emit("map_select")
+			close_modal()
+			level_selected.emit(target_id)
+		)
+		cv.add_child(btn_play)
+		if first_btn == null and unlocked:
+			first_btn = btn_play
+
+	if first_btn != null and DisplayServer.get_name() != "headless":
+		first_btn.call_deferred("grab_focus")
+
+
+# ============================================================
+# 2. LIBRO DE COMERCIO (Expedientes + Flujos por Tipo)
+# ============================================================
 func _build_counter_modal() -> void:
-	var v: VBoxContainer = _make_modal_frame("LIBRO DE COMERCIO · MOSTRADOR", COL_BRASS_BRIGHT, 880)
+	var lv_def: Dictionary = GameData.get_level_def(GameState.current_level)
+	var v: VBoxContainer = _make_modal_frame("LIBRO DE COMERCIO · %s" % String(lv_def.get("name", "")).to_upper(), COL_BRASS_BRIGHT, 940)
 
 	var tabs: HBoxContainer = HBoxContainer.new()
-	tabs.add_theme_constant_override("separation", 8)
+	tabs.add_theme_constant_override("separation", 6)
 	v.add_child(tabs)
 	var tab_defs: Array[Array] = [
-		["reparar", "REPARAR", COL_AMBER],
-		["comprar", "COMPRAR", COL_EMERALD],
-		["vender", "VENDER", COL_CYAN],
-		["rentar", "RENTAR", COL_VIOLET],
+		["expedientes", "EXPEDIENTES", COL_BRASS_BRIGHT],
+		["reparar", "REPARAR", Palette.get_deal_color("reparacion")],
+		["comprar", "COMPRAR", Palette.get_deal_color("compra")],
+		["vender", "VENDER", Palette.get_deal_color("venta")],
+		["rentar", "ALQUILER", Palette.get_deal_color("alquiler")],
+		["activos", "EMPEÑO/CONS./SUB.", Palette.get_deal_color("subasta")],
 	]
 	for td: Array in tab_defs:
 		var t_key: String = String(td[0])
-		var b: Button = _make_button(String(td[1]), td[2] as Color if _counter_tab == t_key else COL_BRASS.darkened(0.4), 140)
+		var b: Button = _make_button(String(td[1]), td[2] as Color if _counter_tab == t_key else COL_BRASS.darkened(0.4))
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		b.pressed.connect(func() -> void:
 			_counter_tab = t_key
 			_rebuild_active_modal()
@@ -845,7 +1056,7 @@ func _build_counter_modal() -> void:
 		tabs.add_child(b)
 
 	var scroll: ScrollContainer = ScrollContainer.new()
-	scroll.custom_minimum_size = Vector2(0, 390)
+	scroll.custom_minimum_size = Vector2(0, 410)
 	v.add_child(scroll)
 	var list: VBoxContainer = VBoxContainer.new()
 	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -853,14 +1064,157 @@ func _build_counter_modal() -> void:
 	scroll.add_child(list)
 
 	match _counter_tab:
+		"expedientes": _fill_counter_expedientes(list)
 		"reparar": _fill_counter_repair(list)
 		"comprar": _fill_counter_buy(list)
 		"vender": _fill_counter_sell(list)
 		"rentar": _fill_counter_rent(list)
+		"activos": _fill_counter_activos(list)
+
+
+func _fill_counter_expedientes(list: VBoxContainer) -> void:
+	var orders: Array[Dictionary] = _client_manager.get_active_orders() if _client_manager != null else []
+	if orders.is_empty():
+		list.add_child(_make_label("No quedan clientes esperando hoy. ¡Prepara el arsenal o pulsa [N] para la noche!", 14, COL_MUTED))
+		return
+
+	list.add_child(_make_label("Cada cliente trae un expediente único. ¡Inspecciona el arma antes de firmar si dudas de su autenticidad!", 12, COL_MUTED))
+	for ord: Dictionary in orders:
+		var dt: String = String(ord.get("deal_type", "reparacion"))
+		var deal_def: Dictionary = GameData.get_deal_def(dt)
+		var col: Color = Palette.get_deal_color(dt)
+		var icon: String = Palette.get_deal_icon(dt)
+		var c_uid: String = String(ord.get("client_uid", ""))
+		var w_name: String = String(ord.get("weapon_name", GameData.get_weapon_def(String(ord.get("weapon_id", "llave_maza")))["name"]))
+		var rar: int = int(ord.get("rarity", 1))
+		var inspected: bool = bool(ord.get("inspected", false))
+		var auth_id: String = String(ord.get("authenticity", "original"))
+		var auth_txt: String = "SIN INSPECCIONAR"
+		var auth_col: Color = COL_MUTED
+		if inspected:
+			auth_txt = String(GameData.get_authenticity_def(auth_id).get("short", auth_id)).to_upper()
+			auth_col = Palette.get_auth_color(auth_id)
+
+		var card: PanelContainer = PanelContainer.new()
+		card.add_theme_stylebox_override("panel", _make_style(COL_CARD, col, 3, 8, 3))
+		list.add_child(card)
+		var row: HBoxContainer = HBoxContainer.new()
+		row.add_theme_constant_override("separation", 10)
+		card.add_child(row)
+
+		var info: VBoxContainer = VBoxContainer.new()
+		info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		info.add_theme_constant_override("separation", 2)
+		row.add_child(info)
+
+		var top_l: HBoxContainer = HBoxContainer.new()
+		top_l.add_theme_constant_override("separation", 8)
+		info.add_child(top_l)
+		top_l.add_child(_make_label("%s %s" % [icon, String(deal_def.get("name", dt)).to_upper()], 13, col, true))
+		top_l.add_child(_make_label("· %s" % ord["client_name"], 13, COL_CREAM))
+		var sp_i: Control = Control.new()
+		sp_i.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		top_l.add_child(sp_i)
+		top_l.add_child(_make_label(auth_txt, 11, auth_col, true))
+
+		info.add_child(_make_label("%s [%s] · Serie: %s" % [w_name, GameData.get_rarity(rar)["name"], String(ord.get("serial_number", "N/A"))], 14, Palette.rarity_color(rar)))
+		info.add_child(_make_label(String(ord.get("summary", deal_def.get("summary", ""))), 12, COL_MUTED))
+
+		var btns: HBoxContainer = HBoxContainer.new()
+		btns.add_theme_constant_override("separation", 6)
+		row.add_child(btns)
+
+		if dt in ["compra", "empeno", "consignacion", "subasta"]:
+			var b_ins: Button = _make_button("INSPECCIONAR", COL_CYAN)
+			var ord_copy: Dictionary = ord.duplicate(true)
+			b_ins.pressed.connect(func() -> void:
+				open_inspection({"source": "client", "client_uid": c_uid, "order": ord_copy})
+			)
+			btns.add_child(b_ins)
+
+		var b_go: Button = _make_button(_get_deal_action_label(dt, ord), col)
+		b_go.pressed.connect(func() -> void: _execute_client_order(ord, false))
+		btns.add_child(b_go)
+
+		if dt in ["compra", "empeno", "consignacion", "subasta"]:
+			var b_rej: Button = _make_button("RECHAZAR", COL_CRIMSON)
+			b_rej.pressed.connect(func() -> void:
+				client_resolved.emit(c_uid)
+				show_toast("Expediente rechazado.", "cream")
+				_rebuild_active_modal()
+			)
+			btns.add_child(b_rej)
+
+
+func _get_deal_action_label(dt: String, ord: Dictionary) -> String:
+	match dt:
+		"reparacion": return "IR A REPARAR" if bool(ord.get("already_in_shop", false)) else "ACEPTAR"
+		"compra": return "COMPRAR (%d)" % int(ord.get("asking_price", ord.get("price", 100)))
+		"venta": return "VER ARSENAL"
+		"alquiler": return "ALQUILAR (%d)" % GameData.calc_discounted_price(int(ord.get("rental_fee", 80)), GameState.next_discount_active)
+		"empeno": return "EMPEÑAR (%d)" % int(ord.get("pawn_loan", 60))
+		"consignacion": return "CONSIGNAR"
+		"subasta": return "SUBASTAR"
+		_: return "ACEPTAR"
+
+
+func _execute_client_order(ord: Dictionary, bargained: bool) -> void:
+	var dt: String = String(ord.get("deal_type", "reparacion"))
+	var c_uid: String = String(ord.get("client_uid", ""))
+	var ok: bool = false
+	match dt:
+		"reparacion":
+			if bool(ord.get("already_in_shop", false)):
+				_counter_tab = "reparar"
+				_rebuild_active_modal()
+				return
+			GameState.accept_repair_order(ord)
+			ok = true
+		"compra":
+			var raw_p: int = int(ord.get("asking_price", ord.get("price", 100)))
+			var neg_p: int = int(roundf(float(raw_p) * 0.85)) if bargained else raw_p
+			var res: Dictionary = GameState.buy_weapon_with_auth(
+				String(ord["weapon_id"]), int(ord["rarity"]), raw_p,
+				String(ord.get("authenticity", "original")), ord.get("tells", {}), neg_p, "compra"
+			)
+			ok = bool(res.get("ok", false))
+			if not ok: show_toast(String(res.get("reason", "Sin oro")), "crimson")
+		"venta":
+			_counter_tab = "vender"
+			_rebuild_active_modal()
+			return
+		"alquiler":
+			var res_a: Dictionary = GameState.rent_weapon(String(ord["weapon_id"]), int(ord["rarity"]), int(ord.get("rental_fee", 80)), int(ord.get("duration_days", 1)))
+			ok = bool(res_a.get("ok", false))
+			if not ok: show_toast(String(res_a.get("reason", "Sin oro")), "crimson")
+		"empeno":
+			var loan: int = int(ord.get("pawn_loan", 60))
+			var neg_loan: int = maxi(25, int(roundf(float(loan) * 0.85))) if bargained else loan
+			var res_e: Dictionary = GameState.accept_pawn_deal(ord, neg_loan)
+			ok = bool(res_e.get("ok", false))
+			if not ok: show_toast(String(res_e.get("reason", "Sin oro")), "crimson")
+		"consignacion":
+			var res_c: Dictionary = GameState.accept_consignment(ord, float(ord.get("consignment_commission", 0.25)))
+			ok = bool(res_c.get("ok", false))
+		"subasta":
+			var res_s: Dictionary = GameState.register_auction_weapon(ord)
+			ok = bool(res_s.get("ok", false))
+			if ok: sfx_requested.emit("auction_gavel")
+
+	if ok:
+		if dt != "subasta":
+			sfx_requested.emit("deal_sign")
+		if not c_uid.is_empty():
+			client_resolved.emit(c_uid)
+		rack_updated.emit()
+		if _active_modal == "inspection":
+			close_modal()
+		else:
+			_rebuild_active_modal()
 
 
 func _fill_counter_repair(list: VBoxContainer) -> void:
-	list.add_child(_make_label("ENCARGOS DE REPARACIÓN ACTIVOS (Usa piezas de zombi en el Yunque y entrega aquí):", 13, COL_MUTED))
+	list.add_child(_make_label("ENCARGOS DE REPARACIÓN ACTIVOS (Repara con piezas de zombi y entrega):", 13, COL_MUTED))
 	var orders_in_shop: Array[Dictionary] = GameState.get_weapons_by_ownership("cliente_reparar")
 	for w: Dictionary in orders_in_shop:
 		var row: PanelContainer = PanelContainer.new()
@@ -876,16 +1230,14 @@ func _fill_counter_repair(list: VBoxContainer) -> void:
 		info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		h.add_child(info)
 		info.add_child(_make_label("%s — %s" % [w["name"], w.get("client_name", "Cliente")], 15, COL_BRASS_BRIGHT))
-		info.add_child(_make_label("Condición: %.0f%% (mín. 75%% para entregar) · Pago: %d oro (+15%% si 100%%)" % [pct, int(w.get("client_payout", 90))], 12, COL_CREAM))
+		info.add_child(_make_label("Condición: %.0f%% (mín. 75%%) · Pago: %d oro (+15%% si 100%%)" % [pct, int(w.get("client_payout", 90))], 12, COL_CREAM))
 		var uid: String = String(w["uid"])
-		var btn_rep: Button = _make_button("REPARAR AQUÍ", COL_LIME)
+		var btn_rep: Button = _make_button("REPARAR", COL_LIME)
 		btn_rep.disabled = pct >= 99.5
 		btn_rep.pressed.connect(func() -> void:
 			var res: Dictionary = GameState.repair_weapon(uid, 100.0)
-			if bool(res.get("ok", false)):
-				sfx_requested.emit("hammer")
-			else:
-				show_toast(String(res.get("reason", "Sin piezas")), "crimson")
+			if bool(res.get("ok", false)): sfx_requested.emit("hammer")
+			else: show_toast(String(res.get("reason", "Sin piezas")), "crimson")
 			_rebuild_active_modal()
 		)
 		h.add_child(btn_rep)
@@ -893,40 +1245,16 @@ func _fill_counter_repair(list: VBoxContainer) -> void:
 		btn_del.disabled = pct < 75.0
 		btn_del.pressed.connect(func() -> void:
 			var res: Dictionary = GameState.deliver_repair_order(uid)
-			if bool(res.get("ok", false)):
-				sfx_requested.emit("coin")
+			if bool(res.get("ok", false)): sfx_requested.emit("coin")
 			_rebuild_active_modal()
 		)
 		h.add_child(btn_del)
-
-	if _client_manager != null:
-		for ord: Dictionary in _client_manager.get_active_orders():
-			if String(ord.get("order_kind", "")) == "reparar" and not bool(ord.get("already_in_shop", false)):
-				var row2: PanelContainer = PanelContainer.new()
-				row2.add_theme_stylebox_override("panel", _make_style(COL_DARK, COL_AMBER.darkened(0.2), 1, 6, 1))
-				list.add_child(row2)
-				var h2: HBoxContainer = HBoxContainer.new()
-				row2.add_child(h2)
-				var info2: VBoxContainer = VBoxContainer.new()
-				info2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-				h2.add_child(info2)
-				info2.add_child(_make_label("NUEVO CLIENTE: %s" % ord["client_name"], 14, COL_AMBER))
-				info2.add_child(_make_label(String(ord.get("summary", "")), 12, COL_CREAM))
-				var c_uid: String = String(ord.get("client_uid", ""))
-				var btn_acc: Button = _make_button("ACEPTAR ENCARGO", COL_AMBER)
-				btn_acc.pressed.connect(func() -> void:
-					GameState.accept_repair_order(ord)
-					client_resolved.emit(c_uid)
-					sfx_requested.emit("ui_click")
-					_rebuild_active_modal()
-				)
-				h2.add_child(btn_acc)
 
 
 func _fill_counter_buy(list: VBoxContainer) -> void:
 	var disc_on: bool = GameState.next_discount_active
 	list.add_child(_make_label(
-		"COMPRA PERMANENTE (propiedad PROPIO — tuya para siempre)%s" % (" · ¡-10% DESC. APLICADO!" if disc_on else ""),
+		"COMPRA PERMANENTE (propiedad PROPIO)%s" % (" · ¡-10% DESC. APLICADO!" if disc_on else ""),
 		13, COL_BRASS_BRIGHT if disc_on else COL_MUTED
 	))
 	var offers: Array = _client_manager.get_buy_offers() if _client_manager != null else []
@@ -954,7 +1282,10 @@ func _fill_counter_buy(list: VBoxContainer) -> void:
 		var btn_buy: Button = _make_button("COMPRAR · " + p_txt, COL_EMERALD, 210)
 		btn_buy.disabled = GameState.gold < final_p
 		btn_buy.pressed.connect(func() -> void:
-			var res: Dictionary = GameState.buy_weapon(w_id, rar, raw_p)
+			var res: Dictionary = GameState.buy_weapon_with_auth(
+				w_id, rar, raw_p,
+				String(off.get("authenticity", "original")), off.get("tells", {}), -1, "compra"
+			)
 			if bool(res.get("ok", false)):
 				sfx_requested.emit("coin")
 				rack_updated.emit()
@@ -964,7 +1295,7 @@ func _fill_counter_buy(list: VBoxContainer) -> void:
 
 
 func _fill_counter_sell(list: VBoxContainer) -> void:
-	list.add_child(_make_label("VENDE ARMAS PROPIAS O EN VENTA (el desgaste reduce el pago):", 13, COL_MUTED))
+	list.add_child(_make_label("VENDE ARMAS PROPIAS O EN VENTA (¡Vender una falsa como original arriesga tu reputación!):", 12, COL_MUTED))
 	var found: int = 0
 	for w: Dictionary in GameState.weapons:
 		var own: String = String(w.get("ownership", ""))
@@ -974,31 +1305,35 @@ func _fill_counter_sell(list: VBoxContainer) -> void:
 		var uid: String = String(w["uid"])
 		var offer: int = GameData.calc_sale_offer(w)
 		var dur_pct: float = (float(w["durability"]) / maxf(1.0, float(w["max_durability"]))) * 100.0
+		var auth_id: String = String(w.get("authenticity", "original"))
 		var row: PanelContainer = PanelContainer.new()
 		row.add_theme_stylebox_override("panel", _make_style(COL_CARD, COL_CYAN, 2, 6, 2))
 		list.add_child(row)
 		var h: HBoxContainer = HBoxContainer.new()
-		h.add_theme_constant_override("separation", 8)
+		h.add_theme_constant_override("separation", 6)
 		row.add_child(h)
 		var info: VBoxContainer = VBoxContainer.new()
 		info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		h.add_child(info)
-		info.add_child(_make_label("%s [%s]" % [w["name"], GameData.OWNERSHIP_LABELS.get(own, own)], 15, Palette.rarity_color(int(w["rarity"]))))
-		info.add_child(_make_label("Durabilidad: %.0f%% · Overclock: +%d · Oferta: %d oro" % [dur_pct, int(w["overclock"]), offer], 12, COL_CREAM))
-		var b_shelf: Button = _make_button("AL ESTANTE" if own == "propio" else "RETIRAR", COL_AMBER)
+		var cert_tag: String = " ✓CERT" if bool(w.get("certified", false)) else ""
+		info.add_child(_make_label("%s [%s]%s" % [w["name"], GameData.OWNERSHIP_LABELS.get(own, own), cert_tag], 14, Palette.rarity_color(int(w["rarity"]))))
+		info.add_child(_make_label("Dur %.0f%% · +%d · Auth: %s · Oferta: %d oro" % [dur_pct, int(w["overclock"]), String(GameData.get_authenticity_def(auth_id)["short"]), offer], 11, COL_CREAM))
+		var b_ins: Button = _make_button("INSPECC.", COL_CYAN)
+		var w_copy: Dictionary = w.duplicate(true)
+		b_ins.pressed.connect(func() -> void: open_inspection({"source": "weapon", "uid": uid, "weapon": w_copy}))
+		h.add_child(b_ins)
+		var b_shelf: Button = _make_button("ESTANTE" if own == "propio" else "RETIRAR", COL_AMBER)
 		b_shelf.pressed.connect(func() -> void:
-			if own == "propio":
-				GameState.put_on_sale(uid, offer)
-			else:
-				GameState.remove_from_sale(uid)
+			if own == "propio": GameState.put_on_sale(uid, offer)
+			else: GameState.remove_from_sale(uid)
 			rack_updated.emit()
 			_rebuild_active_modal()
 		)
 		h.add_child(b_shelf)
-		var b_sell: Button = _make_button("VENDER (%d)" % offer, COL_CYAN)
+		var b_sell: Button = _make_button("VENDER (%d)" % offer, COL_EMERALD)
 		b_sell.disabled = GameState.get_usable_weapons().size() <= 1
 		b_sell.pressed.connect(func() -> void:
-			var res: Dictionary = GameState.sell_weapon(uid, offer)
+			var res: Dictionary = GameState.sell_weapon_as_original(uid, offer, auth_id != "replica_declarada")
 			if bool(res.get("ok", false)):
 				sfx_requested.emit("coin")
 				rack_updated.emit()
@@ -1014,7 +1349,7 @@ func _fill_counter_rent(list: VBoxContainer) -> void:
 	var warn: PanelContainer = PanelContainer.new()
 	warn.add_theme_stylebox_override("panel", _make_style(COL_DARK, COL_VIOLET, 2, 6, 1))
 	warn.add_child(_make_label(
-		"⚠ CONTRATO DE RENTA: Fecha límite Día %d. Si devuelves el arma dañada (<80%%) o vencida: MULTA.\n★ ¡Si la reparas a ≥80%% y liquidas a tiempo, ganas un -10%% DE DESCUENTO para tu próxima compra/renta!" % (GameState.day + 1),
+		"⚠ ALQUILER: Fecha límite Día %d. Si devuelves dañada (<80%%) o vencida: MULTA.\n★ ¡Si la reparas a ≥80%% y liquidas a tiempo, ganas un -10%% DE DESCUENTO!" % (GameState.day + 1),
 		12, COL_BRASS_BRIGHT
 	))
 	list.add_child(warn)
@@ -1042,7 +1377,7 @@ func _fill_counter_rent(list: VBoxContainer) -> void:
 		info.add_child(_make_label(String(w_def["description"]), 12, COL_MUTED))
 
 		var f_txt: String = "%d → %d ORO (-10%%)" % [raw_fee, final_fee] if disc_on else "%d ORO" % final_fee
-		var btn_r: Button = _make_button("RENTAR · " + f_txt, COL_VIOLET, 210)
+		var btn_r: Button = _make_button("ALQUILAR · " + f_txt, COL_VIOLET, 210)
 		btn_r.disabled = GameState.gold < final_fee
 		btn_r.pressed.connect(func() -> void:
 			var res: Dictionary = GameState.rent_weapon(w_id, rar, raw_fee, dur_days)
@@ -1054,15 +1389,316 @@ func _fill_counter_rent(list: VBoxContainer) -> void:
 		h.add_child(btn_r)
 
 
-# --- 2. YUNQUE / OVERCLOCK ---
+func _fill_counter_activos(list: VBoxContainer) -> void:
+	var count: int = 0
+	for w: Dictionary in GameState.weapons:
+		var own: String = String(w.get("ownership", ""))
+		if own != "empeno" and own != "consignacion" and own != "subasta":
+			continue
+		count += 1
+		var uid: String = String(w["uid"])
+		var col: Color = Palette.get_deal_color(own)
+		var row: PanelContainer = PanelContainer.new()
+		row.add_theme_stylebox_override("panel", _make_style(COL_CARD, col, 2, 6, 2))
+		list.add_child(row)
+		var h: HBoxContainer = HBoxContainer.new()
+		h.add_theme_constant_override("separation", 6)
+		row.add_child(h)
+		var info: VBoxContainer = VBoxContainer.new()
+		info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h.add_child(info)
+		info.add_child(_make_label("%s %s [%s]" % [Palette.get_deal_icon(own), w["name"], GameData.OWNERSHIP_LABELS.get(own, own)], 14, col))
+
+		if own == "empeno":
+			info.add_child(_make_label("Préstamo: %d oro · Plazo: Día %d (+25%% interés)" % [int(w.get("pawn_loan", 50)), int(w.get("pawn_due_day", GameState.day))], 12, COL_CREAM))
+			var b_red: Button = _make_button("DEVOLVER (CON INTERÉS)", COL_EMERALD)
+			b_red.pressed.connect(func() -> void:
+				GameState.redeem_pawn(uid)
+				sfx_requested.emit("coin")
+				rack_updated.emit()
+				_rebuild_active_modal()
+			)
+			h.add_child(b_red)
+			var b_forf: Button = _make_button("QUEDÁRMELA", COL_AMBER)
+			b_forf.pressed.connect(func() -> void:
+				GameState.forfeit_pawn(uid)
+				sfx_requested.emit("seal_stamp")
+				rack_updated.emit()
+				_rebuild_active_modal()
+			)
+			h.add_child(b_forf)
+		elif own == "consignacion":
+			info.add_child(_make_label("Meta: %d oro · Comisión: %.0f%% · Plazo: Día %d" % [int(w.get("consignment_target_price", 100)), float(w.get("consignment_commission", 0.25)) * 100.0, int(w.get("consignment_due_day", GameState.day))], 12, COL_CREAM))
+			var b_sc: Button = _make_button("CERRAR VENTA", COL_EMERALD)
+			b_sc.pressed.connect(func() -> void:
+				GameState.sell_consignment(uid)
+				sfx_requested.emit("coin")
+				rack_updated.emit()
+				_rebuild_active_modal()
+			)
+			h.add_child(b_sc)
+		elif own == "subasta":
+			var cur_b: int = int(w.get("auction_current_bid", w.get("auction_min_bid", 100)))
+			info.add_child(_make_label("Puja actual: %d oro · Cierre: Día %d" % [cur_b, int(w.get("auction_due_day", GameState.day))], 12, COL_CREAM))
+			var b_bid: Button = _make_button("PUJAR +%d" % maxi(25, int(roundf(float(cur_b) * 0.15))), col)
+			b_bid.pressed.connect(func() -> void:
+				GameState.place_auction_bid(uid, cur_b + maxi(25, int(roundf(float(cur_b) * 0.15))))
+				sfx_requested.emit("auction_gavel")
+				_rebuild_active_modal()
+			)
+			h.add_child(b_bid)
+			var b_res: Button = _make_button("ADJUDICAR", COL_BRASS_BRIGHT)
+			b_res.pressed.connect(func() -> void:
+				GameState.resolve_auction(uid, false)
+				sfx_requested.emit("auction_gavel")
+				rack_updated.emit()
+				_rebuild_active_modal()
+			)
+			h.add_child(b_res)
+
+	if count == 0:
+		list.add_child(_make_label("No tienes contratos activos de empeño, consignación ni subasta.", 13, COL_MUTED))
+
+
+# ============================================================
+# 3. MESA DE INSPECCIÓN 3D (Transparente en el centro!)
+# ============================================================
+func _build_inspection_overlay() -> void:
+	var is_client: bool = (String(_inspect_ctx.get("source", "")) == "client")
+	var data: Dictionary = _inspect_ctx.get("order", {}) if is_client else _inspect_ctx.get("weapon", {})
+	var w_id: String = String(data.get("weapon_id", data.get("id", "pistola_remaches")))
+	var w_def: Dictionary = GameData.get_weapon_def(w_id)
+	var tells: Dictionary = data.get("tells", {})
+	var rar: int = int(data.get("rarity", 1))
+	var auth_id: String = String(data.get("authenticity", "original"))
+
+	# Panel Izquierdo: Escáner + Pistas
+	var left: PanelContainer = PanelContainer.new()
+	left.set_anchors_preset(Control.PRESET_LEFT_WIDE)
+	left.position = Vector2(16, 18)
+	left.offset_bottom = -86
+	left.custom_minimum_size = Vector2(335, 0)
+	left.add_theme_stylebox_override("panel", _make_style(COL_PANEL, COL_CYAN, 2, 10, 6))
+	_inspection_overlay.add_child(left)
+
+	var lv: VBoxContainer = VBoxContainer.new()
+	lv.add_theme_constant_override("separation", 8)
+	left.add_child(lv)
+
+	lv.add_child(_make_label("🔍 MESA DE INSPECCIÓN", 18, COL_CYAN, true))
+	lv.add_child(_make_label("%s [%s]" % [w_def["name"], GameData.get_rarity(rar)["name"]], 14, Palette.rarity_color(rar), true))
+	lv.add_child(_make_label("Serie: %s" % String(data.get("serial_number", "G-000")), 12, COL_MUTED))
+
+	_inspect_timer_lbl = _make_label("Tiempo escáner: %.1fs" % _inspect_time_left, 12, COL_BRASS_BRIGHT)
+	lv.add_child(_inspect_timer_lbl)
+	_inspect_timer_bar = _make_progress_bar(COL_CYAN, 10)
+	_inspect_timer_bar.max_value = maxf(1.0, _inspect_time_max)
+	_inspect_timer_bar.value = _inspect_time_left
+	lv.add_child(_inspect_timer_bar)
+
+	var revealed_count: int = 0
+	var fake_count: int = 0
+	for t_id: String in GameData.TELL_ORDER:
+		var t_def: Dictionary = GameData.TELL_DEFS.get(t_id, {})
+		var t_entry: Dictionary = tells.get(t_id, {"suspicious": false, "text": "Sin datos", "revealed": false})
+		var is_rev: bool = bool(t_entry.get("revealed", false))
+		var is_susp: bool = bool(t_entry.get("suspicious", false))
+		if is_rev:
+			revealed_count += 1
+			if is_susp:
+				fake_count += 1
+		var btn_col: Color = COL_CRIMSON if (is_rev and is_susp) else (COL_EMERALD if is_rev else COL_BRASS)
+		var btn_txt: String = "%s: %s" % [String(t_def.get("name", t_id)), ("⚠ SOSPECHOSO" if is_susp else "✓ AUTÉNTICO") if is_rev else "ESCANEAR"]
+		var b_tell: Button = _make_button(btn_txt, btn_col)
+		b_tell.disabled = is_rev
+		var tid_cap: String = t_id
+		b_tell.pressed.connect(func() -> void: _reveal_inspection_tell(tid_cap))
+		lv.add_child(b_tell)
+		if is_rev:
+			var clue: Label = _make_label("  ↳ " + String(t_entry.get("text", "")), 11, COL_CRIMSON if is_susp else COL_EMERALD)
+			clue.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			lv.add_child(clue)
+
+	var btn_all: Button = _make_button("ESCANEAR TODO (ESCÁNER)", COL_CYAN)
+	btn_all.disabled = revealed_count >= GameData.TELL_ORDER.size()
+	btn_all.pressed.connect(_reveal_all_inspection_tells)
+	lv.add_child(btn_all)
+
+	# Panel Derecho: Veredicto & Decisiones
+	var right: PanelContainer = PanelContainer.new()
+	right.set_anchors_preset(Control.PRESET_RIGHT_WIDE)
+	right.offset_left = -350
+	right.offset_right = -16
+	right.offset_top = 18
+	right.offset_bottom = -86
+	right.custom_minimum_size = Vector2(334, 0)
+	right.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	right.clip_contents = true
+	right.add_theme_stylebox_override("panel", _make_style(COL_PANEL, COL_BRASS_BRIGHT, 2, 10, 6))
+	_inspection_overlay.add_child(right)
+
+	var rv: VBoxContainer = VBoxContainer.new()
+	rv.custom_minimum_size = Vector2(0, 0)
+	rv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	rv.add_theme_constant_override("separation", 10)
+	right.add_child(rv)
+
+	rv.add_child(_make_label("DICTAMEN DEL TALLER", 18, COL_BRASS_BRIGHT, true))
+	var summary_txt: String = "Pistas reveladas: %d / %d\nIndicios sospechosos: %d" % [revealed_count, GameData.TELL_ORDER.size(), fake_count]
+	if revealed_count >= GameData.TELL_ORDER.size():
+		summary_txt += "\nResultado: %s" % String(GameData.get_authenticity_def(auth_id)["name"])
+	var sum_lbl: Label = _make_label(summary_txt, 14, COL_CRIMSON if fake_count > 0 else (COL_EMERALD if revealed_count >= 5 else COL_CREAM), true)
+	sum_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	rv.add_child(sum_lbl)
+
+	var warn_lbl: Label = _make_label(
+		"¡Las falsificaciones sufren 2× desgaste y pueden encasquillarse en combate nocturno!",
+		12, COL_MUTED
+	)
+	warn_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	rv.add_child(warn_lbl)
+	rv.add_child(HSeparator.new())
+
+	if is_client:
+		var dt: String = String(data.get("deal_type", "compra"))
+		var b_acc: Button = _make_button("ACEPTAR TRATO", COL_EMERALD)
+		b_acc.pressed.connect(func() -> void: _execute_client_order(data, false))
+		rv.add_child(b_acc)
+		if dt in ["compra", "empeno"]:
+			var b_bar: Button = _make_button("REGATEAR (-15%)", COL_AMBER)
+			b_bar.pressed.connect(func() -> void: _execute_client_order(data, true))
+			rv.add_child(b_bar)
+		var b_den: Button = _make_button("🚨 DENUNCIAR A LA GUARDIA", COL_CRIMSON)
+		b_den.pressed.connect(func() -> void:
+			var res: Dictionary = GameState.report_fraud_order(data)
+			sfx_requested.emit("report_guard")
+			show_toast(
+				"¡Falsificación denunciada! +%d oro" % int(res.get("reward", 0)) if bool(res.get("was_fake", false)) else "¡Error! Era original (-%d oro, -12 rep)" % int(res.get("penalty", 0)),
+				"lime" if bool(res.get("was_fake", false)) else "crimson"
+			)
+			client_resolved.emit(String(_inspect_ctx.get("client_uid", "")))
+			close_modal()
+		)
+		rv.add_child(b_den)
+		var b_rej: Button = _make_button("RECHAZAR CLIENTE", COL_MUTED)
+		b_rej.pressed.connect(func() -> void:
+			client_resolved.emit(String(_inspect_ctx.get("client_uid", "")))
+			close_modal()
+		)
+		rv.add_child(b_rej)
+	else:
+		var w_uid: String = String(_inspect_ctx.get("uid", ""))
+		var b_cert: Button = _make_button("CERTIFICAR (25 oro · +valor)", COL_BRASS_BRIGHT)
+		b_cert.disabled = bool(data.get("certified", false))
+		b_cert.pressed.connect(func() -> void:
+			var res_c: Dictionary = GameState.certify_weapon(w_uid, 25)
+			if bool(res_c.get("ok", false)):
+				sfx_requested.emit("seal_stamp")
+				_inspect_ctx["weapon"] = GameState.get_weapon(w_uid)
+				_rebuild_active_modal()
+			else:
+				show_toast(String(res_c.get("reason", "No certificable")), "crimson")
+		)
+		rv.add_child(b_cert)
+		var b_den2: Button = _make_button("🚨 DENUNCIAR A LA GUARDIA", COL_CRIMSON)
+		b_den2.pressed.connect(func() -> void:
+			GameState.report_fraud(w_uid)
+			sfx_requested.emit("report_guard")
+			rack_updated.emit()
+			close_modal()
+		)
+		rv.add_child(b_den2)
+
+	var sp: Control = Control.new()
+	sp.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	rv.add_child(sp)
+	var b_close: Button = _make_button("SALIR DE INSPECCIÓN [ESC]", COL_BRASS)
+	b_close.pressed.connect(close_modal)
+	rv.add_child(b_close)
+
+	# Barra Inferior: Controles de rotación 3D
+	var bot: PanelContainer = PanelContainer.new()
+	bot.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	bot.offset_left = 365
+	bot.offset_right = -365
+	bot.offset_top = -68
+	bot.offset_bottom = -16
+	bot.add_theme_stylebox_override("panel", _make_style(COL_DARK, COL_BRASS, 2, 8, 4))
+	_inspection_overlay.add_child(bot)
+	var bh: HBoxContainer = HBoxContainer.new()
+	bh.alignment = BoxContainer.ALIGNMENT_CENTER
+	bh.add_theme_constant_override("separation", 18)
+	bot.add_child(bh)
+	var b_l: Button = _make_button("⟲ GIRAR", COL_CYAN)
+	b_l.pressed.connect(func() -> void: inspection_rotate_delta.emit(-0.55))
+	bh.add_child(b_l)
+	bh.add_child(_make_label("Arrastra el centro o usa A / D", 12, COL_CREAM))
+	var b_r: Button = _make_button("GIRAR ⟳", COL_CYAN)
+	b_r.pressed.connect(func() -> void: inspection_rotate_delta.emit(0.55))
+	bh.add_child(b_r)
+
+
+func _reveal_inspection_tell(tell_id: String) -> void:
+	var is_client: bool = (String(_inspect_ctx.get("source", "")) == "client")
+	var data: Dictionary = _inspect_ctx.get("order", {}) if is_client else _inspect_ctx.get("weapon", {})
+	var tells: Dictionary = data.get("tells", {})
+	if not tells.has(tell_id):
+		return
+	var entry: Dictionary = tells[tell_id] as Dictionary
+	entry["revealed"] = true
+	tells[tell_id] = entry
+	data["tells"] = tells
+	var all_rev: bool = true
+	for k: String in GameData.TELL_ORDER:
+		if tells.has(k) and not bool((tells[k] as Dictionary).get("revealed", false)):
+			all_rev = false
+	if all_rev:
+		data["inspected"] = true
+	if is_client:
+		_inspect_ctx["order"] = data
+		client_order_updated.emit(String(_inspect_ctx.get("client_uid", "")), data)
+	else:
+		var uid: String = String(_inspect_ctx.get("uid", ""))
+		GameState.inspect_weapon_reveal_tell(uid, tell_id)
+		_inspect_ctx["weapon"] = GameState.get_weapon(uid)
+	sfx_requested.emit("tell_fake" if bool(entry.get("suspicious", false)) else "tell_found")
+	_rebuild_active_modal()
+
+
+func _reveal_all_inspection_tells() -> void:
+	var is_client: bool = (String(_inspect_ctx.get("source", "")) == "client")
+	var data: Dictionary = _inspect_ctx.get("order", {}) if is_client else _inspect_ctx.get("weapon", {})
+	var tells: Dictionary = data.get("tells", {})
+	var any_susp: bool = false
+	for k: String in tells.keys():
+		var e: Dictionary = tells[k] as Dictionary
+		e["revealed"] = true
+		if bool(e.get("suspicious", false)):
+			any_susp = true
+		tells[k] = e
+	data["tells"] = tells
+	data["inspected"] = true
+	if is_client:
+		_inspect_ctx["order"] = data
+		client_order_updated.emit(String(_inspect_ctx.get("client_uid", "")), data)
+	else:
+		var uid: String = String(_inspect_ctx.get("uid", ""))
+		GameState.inspect_weapon_all(uid)
+		_inspect_ctx["weapon"] = GameState.get_weapon(uid)
+	sfx_requested.emit("scanner_sweep")
+	sfx_requested.emit("tell_fake" if any_susp else "tell_found")
+	_rebuild_active_modal()
+
+
+# ============================================================
+# 4. YUNQUE / OVERCLOCK
+# ============================================================
 func _build_workbench_modal() -> void:
 	var v: VBoxContainer = _make_modal_frame("YUNQUE DE FORJA & OVERCLOCK", COL_AMBER, 900)
-
 	var body: HBoxContainer = HBoxContainer.new()
 	body.add_theme_constant_override("separation", 14)
 	v.add_child(body)
 
-	# Lista izquierda de todas las armas
 	var left_scroll: ScrollContainer = ScrollContainer.new()
 	left_scroll.custom_minimum_size = Vector2(400, 400)
 	body.add_child(left_scroll)
@@ -1092,7 +1728,6 @@ func _build_workbench_modal() -> void:
 		)
 		list.add_child(b)
 
-	# Panel derecho de reparación + overclock
 	var right: PanelContainer = PanelContainer.new()
 	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	right.add_theme_stylebox_override("panel", _make_style(COL_DARK, COL_BRASS, 2, 8, 2))
@@ -1114,9 +1749,7 @@ func _build_workbench_modal() -> void:
 
 	rv.add_child(_make_label("%s  +%d" % [sel_w["name"], int(sel_w["overclock"])], 20, Palette.rarity_color(int(sel_w["rarity"])), true))
 	rv.add_child(_make_label("Estado: %s · Daño ef.: %.1f · Durabilidad: %.0f / %.0f" % [
-		GameData.OWNERSHIP_LABELS.get(own_s, own_s),
-		GameData.calc_effective_damage(sel_w),
-		dur_s, max_s
+		GameData.OWNERSHIP_LABELS.get(own_s, own_s), GameData.calc_effective_damage(sel_w), dur_s, max_s
 	], 13, COL_CREAM))
 
 	var dur_bar: ProgressBar = _make_progress_bar(COL_CRIMSON if dur_s <= 0 else (COL_AMBER if dur_s / max_s < 0.35 else COL_LIME), 14)
@@ -1124,10 +1757,9 @@ func _build_workbench_modal() -> void:
 	dur_bar.value = dur_s
 	rv.add_child(dur_bar)
 
-	var cost_txt: String = "Costo reparación: Engr %d · Tubos %d · Lám %d · Núcl %d" % [
+	rv.add_child(_make_label("Costo reparación: Engr %d · Tubos %d · Lám %d · Núcl %d" % [
 		int(cost["engranajes"]), int(cost["tubos"]), int(cost["laminas"]), int(cost["nucleos"])
-	]
-	rv.add_child(_make_label(cost_txt, 12, COL_MUTED))
+	], 12, COL_MUTED))
 
 	var act_row: HBoxContainer = HBoxContainer.new()
 	act_row.add_theme_constant_override("separation", 8)
@@ -1137,10 +1769,8 @@ func _build_workbench_modal() -> void:
 	btn_rep.disabled = dur_s >= max_s - 0.1
 	btn_rep.pressed.connect(func() -> void:
 		var res: Dictionary = GameState.repair_weapon(_selected_workbench_uid, 100.0)
-		if bool(res.get("ok", false)):
-			sfx_requested.emit("hammer")
-		else:
-			show_toast(String(res.get("reason", "Sin piezas")), "crimson")
+		if bool(res.get("ok", false)): sfx_requested.emit("hammer")
+		else: show_toast(String(res.get("reason", "Sin piezas")), "crimson")
 		_rebuild_active_modal()
 	)
 	act_row.add_child(btn_rep)
@@ -1157,13 +1787,10 @@ func _build_workbench_modal() -> void:
 		)
 		act_row.add_child(btn_del)
 	elif own_s == "rentado":
-		var btn_settle: Button = _make_button("LIQUIDAR RENTA", COL_VIOLET)
+		var btn_settle: Button = _make_button("LIQUIDAR ALQUILER", COL_VIOLET)
 		btn_settle.pressed.connect(func() -> void:
 			var res: Dictionary = GameState.settle_rental(_selected_workbench_uid)
-			if bool(res.get("discount_granted", false)):
-				sfx_requested.emit("discount_chime")
-			else:
-				sfx_requested.emit("fine_buzzer")
+			sfx_requested.emit("discount_chime" if bool(res.get("discount_granted", false)) else "fine_buzzer")
 			_selected_workbench_uid = ""
 			rack_updated.emit()
 			_rebuild_active_modal()
@@ -1171,15 +1798,12 @@ func _build_workbench_modal() -> void:
 		act_row.add_child(btn_settle)
 
 	rv.add_child(HSeparator.new())
-
-	# Sección Overclock Push-Your-Luck + Minijuego de aguja
 	rv.add_child(_make_label("⚡ OVERCLOCK ALQUÍMICO (Riesgo / Recompensa)", 16, COL_BRASS_BRIGHT, true))
 	var odds: Dictionary = GameData.calc_overclock_odds(int(sel_w["overclock"]), GameState.pity_bonus, 0.5)
-	rv.add_child(_make_label("Subir: %.1f%%  ·  Rasgo: %.1f%%  ·  Fallo: %.1f%%  ·  Piedad: +%.0f%%" % [
+	rv.add_child(_make_label("Subir: %.1f%% · Rasgo: %.1f%% · Fallo: %.1f%% · Piedad: +%.0f%%" % [
 		float(odds["upgrade_pct"]), float(odds["quirk_pct"]), float(odds["fail_pct"]), GameState.pity_bonus * 100.0
 	], 13, COL_CYAN))
 
-	# Barra de presión / aguja
 	_gauge_track = ColorRect.new()
 	_gauge_track.custom_minimum_size = Vector2(380, 26)
 	_gauge_track.color = Color("#241b31")
@@ -1232,8 +1856,7 @@ func _execute_gauge_strike() -> void:
 	if not _gauge_active or _selected_workbench_uid.is_empty():
 		return
 	_gauge_active = false
-	var dist_from_center: float = absf(_gauge_pos - 0.5)
-	var precision: float = clampf(1.0 - dist_from_center * 2.0, 0.0, 1.0)
+	var precision: float = clampf(1.0 - absf(_gauge_pos - 0.5) * 2.0, 0.0, 1.0)
 	var res: Dictionary = GameState.overclock_weapon(_selected_workbench_uid, precision)
 	var outcome: String = String(res.get("outcome", "fail"))
 	if outcome == "upgrade":
@@ -1248,9 +1871,11 @@ func _execute_gauge_strike() -> void:
 	_rebuild_active_modal()
 
 
-# --- 3. ESTANTE / ARSENAL ---
+# ============================================================
+# 5. ESTANTE / ARSENAL
+# ============================================================
 func _build_rack_modal() -> void:
-	var v: VBoxContainer = _make_modal_frame("ESTANTE DE VENTA & ARSENAL PERSONAL", COL_TURQUOISE_OR_CYAN(), 880)
+	var v: VBoxContainer = _make_modal_frame("ESTANTE DE VENTA & ARSENAL PERSONAL", COL_CYAN, 900)
 	var scroll: ScrollContainer = ScrollContainer.new()
 	scroll.custom_minimum_size = Vector2(0, 410)
 	v.add_child(scroll)
@@ -1267,17 +1892,20 @@ func _build_rack_modal() -> void:
 		row.add_theme_stylebox_override("panel", _make_style(COL_CARD, own_col, 2, 6, 2))
 		list.add_child(row)
 		var h: HBoxContainer = HBoxContainer.new()
-		h.add_theme_constant_override("separation", 8)
+		h.add_theme_constant_override("separation", 6)
 		row.add_child(h)
 
 		var info: VBoxContainer = VBoxContainer.new()
 		info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		h.add_child(info)
-		var slot_tag: String = ""
-		if GameState.equipped_slot_5_uid == uid: slot_tag = " [RANURA 5]"
-		elif GameState.equipped_slot_6_uid == uid: slot_tag = " [RANURA 6]"
-		info.add_child(_make_label("%s +%d [%s]%s" % [w["name"], int(w["overclock"]), GameData.OWNERSHIP_LABELS.get(own, own), slot_tag], 15, Palette.rarity_color(int(w["rarity"]))))
-		info.add_child(_make_label("Dur: %.0f/%.0f · Daño ef.: %.1f" % [float(w["durability"]), float(w["max_durability"]), GameData.calc_effective_damage(w)], 12, COL_CREAM))
+		var slot_tag: String = " [RANURA 5]" if GameState.equipped_slot_5_uid == uid else (" [RANURA 6]" if GameState.equipped_slot_6_uid == uid else "")
+		info.add_child(_make_label("%s +%d [%s]%s" % [w["name"], int(w["overclock"]), GameData.OWNERSHIP_LABELS.get(own, own), slot_tag], 14, Palette.rarity_color(int(w["rarity"]))))
+		info.add_child(_make_label("Dur: %.0f/%.0f · Daño: %.1f · Serie: %s" % [float(w["durability"]), float(w["max_durability"]), GameData.calc_effective_damage(w), String(w.get("serial_number", "N/A"))], 11, COL_CREAM))
+
+		var b_ins: Button = _make_button("INSPECC.", COL_CYAN)
+		var w_copy: Dictionary = w.duplicate(true)
+		b_ins.pressed.connect(func() -> void: open_inspection({"source": "weapon", "uid": uid, "weapon": w_copy}))
+		h.add_child(b_ins)
 
 		var b5: Button = _make_button("EQ [5]", COL_BRASS)
 		b5.pressed.connect(func() -> void:
@@ -1295,10 +1923,8 @@ func _build_rack_modal() -> void:
 		if own == "propio" or own == "en_venta":
 			var b_tog: Button = _make_button("A VENTA" if own == "propio" else "A PERSONAL", COL_AMBER)
 			b_tog.pressed.connect(func() -> void:
-				if own == "propio":
-					GameState.put_on_sale(uid)
-				else:
-					GameState.remove_from_sale(uid)
+				if own == "propio": GameState.put_on_sale(uid)
+				else: GameState.remove_from_sale(uid)
 				rack_updated.emit()
 				_rebuild_active_modal()
 			)
@@ -1314,15 +1940,12 @@ func _build_rack_modal() -> void:
 			h.add_child(b_s)
 
 
-func COL_TURQUOISE_OR_CYAN() -> Color:
-	return COL_CYAN
-
-
-# --- 4. REPORTE DEL AMANECER ---
+# ============================================================
+# 6. REPORTE DEL AMANECER / FIN DE NIVEL
+# ============================================================
 func _build_dawn_modal() -> void:
 	var v: VBoxContainer = _make_modal_frame("☀ REPORTE DEL AMANECER", COL_BRASS_BRIGHT, 640, false)
 	var rep: Dictionary = GameState.pending_dawn_report
-
 	v.add_child(_make_label("¡Sobreviviste a la Noche %d!" % int(rep.get("day_survived", GameState.day - 1)), 20, COL_LIME, true))
 
 	var grid: PanelContainer = PanelContainer.new()
@@ -1333,7 +1956,7 @@ func _build_dawn_modal() -> void:
 	grid.add_child(gv)
 
 	gv.add_child(_make_label("• Zombis abatidos esta noche:  %d" % int(rep.get("zombies_killed", 0)), 15, COL_CREAM))
-	gv.add_child(_make_label("• Piezas de arma recolectadas:  %d" % int(rep.get("parts_collected", 0)), 15, COL_CYAN))
+	gv.add_child(_make_label("• Piezas recolectadas:  %d" % int(rep.get("parts_collected", 0)), 15, COL_CYAN))
 	gv.add_child(_make_label("• Reparaciones completadas:  %d" % int(rep.get("repairs_done", 0)), 15, COL_CREAM))
 	gv.add_child(_make_label("• Ventas realizadas:  %d" % int(rep.get("sales_done", 0)), 15, COL_CREAM))
 
@@ -1352,24 +1975,76 @@ func _build_dawn_modal() -> void:
 	elif not discounts.is_empty() or bool(rep.get("discount_active", false)):
 		var d_panel: PanelContainer = PanelContainer.new()
 		d_panel.add_theme_stylebox_override("panel", _make_style(Color(0.26, 0.20, 0.06, 0.95), COL_BRASS_BRIGHT, 3, 6, 2))
-		d_panel.add_child(_make_label("★ ¡DESCUENTO 10% GANADO PARA TU PRÓXIMA COMPRA O RENTA! ★", 15, COL_BRASS_BRIGHT, true))
+		d_panel.add_child(_make_label("★ ¡DESCUENTO 10% GANADO PARA TU PRÓXIMA COMPRA O ALQUILER! ★", 14, COL_BRASS_BRIGHT, true))
 		v.add_child(d_panel)
 
-	var btn_next: Button = _make_button("  SIGUIENTE DÍA (DÍA %d)  " % GameState.day, COL_BRASS_BRIGHT, 260)
-	btn_next.custom_minimum_size = Vector2(260, 46)
+	var lv_done: bool = bool(rep.get("level_complete_ready", false))
+	var btn_next: Button = _make_button("  FINALIZAR DISTRITO ★  " if lv_done else "  SIGUIENTE DÍA (DÍA %d)  " % GameState.level_day, COL_BRASS_BRIGHT, 280)
+	btn_next.custom_minimum_size = Vector2(280, 46)
 	btn_next.pressed.connect(func() -> void:
 		close_modal()
-		next_day_requested.emit()
+		if lv_done:
+			complete_level_requested.emit()
+		else:
+			next_day_requested.emit()
 	)
 	v.add_child(btn_next)
 
 
-# --- 5. PAUSA / GAME OVER ---
+func _build_level_complete_modal() -> void:
+	var res: Dictionary = GameState.pending_level_result
+	var stars: int = int(res.get("stars", 1))
+	var next_id: int = int(res.get("next_unlocked", 0))
+	var v: VBoxContainer = _make_modal_frame("🏆 DISTRITO COMPLETADO · %s" % String(res.get("level_name", "")).to_upper(), COL_BRASS_BRIGHT, 640, false)
+
+	var st_lbl: Label = _make_label(_make_stars_text(stars), 48, COL_BRASS_BRIGHT, true)
+	st_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(st_lbl)
+
+	var grid: PanelContainer = PanelContainer.new()
+	grid.add_theme_stylebox_override("panel", _make_style(COL_DARK, COL_BRASS, 1, 6, 0))
+	v.add_child(grid)
+	var gv: VBoxContainer = VBoxContainer.new()
+	gv.add_theme_constant_override("separation", 5)
+	grid.add_child(gv)
+	gv.add_child(_make_label("• Oro final: %d / %d meta" % [int(res.get("gold", 0)), int(res.get("goal_gold", 420))], 15, COL_EMERALD if int(res.get("gold", 0)) >= int(res.get("goal_gold", 420)) else COL_CREAM))
+	gv.add_child(_make_label("• Reputación: %d / %d meta" % [int(res.get("reputation", 0)), int(res.get("goal_rep", 30))], 15, COL_EMERALD if int(res.get("reputation", 0)) >= int(res.get("goal_rep", 30)) else COL_CREAM))
+	gv.add_child(_make_label("• Multas pagadas: %d · Fraudes: %d" % [int(res.get("fines_in_level", 0)), int(res.get("frauds_in_level", 0))], 14, COL_LIME if int(res.get("fines_in_level", 0)) == 0 and int(res.get("frauds_in_level", 0)) == 0 else COL_CRIMSON))
+	if next_id > 0:
+		gv.add_child(_make_label("🔓 ¡Nuevo distrito desbloqueado: %s!" % GameData.get_level_def(next_id)["name"], 15, COL_CYAN, true))
+
+	var row: HBoxContainer = HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 14)
+	v.add_child(row)
+
+	var b_map: Button = _make_button("  MAPA DE DISTRITOS  ", COL_VIOLET, 220)
+	b_map.custom_minimum_size = Vector2(220, 44)
+	b_map.pressed.connect(func() -> void: map_requested.emit())
+	row.add_child(b_map)
+
+	if next_id > 0:
+		var b_next: Button = _make_button("  SIGUIENTE DISTRITO →  ", COL_BRASS_BRIGHT, 220)
+		b_next.custom_minimum_size = Vector2(220, 44)
+		b_next.pressed.connect(func() -> void:
+			close_modal()
+			level_selected.emit(next_id)
+		)
+		row.add_child(b_next)
+
+
+# ============================================================
+# 7. PAUSA / GAME OVER
+# ============================================================
 func _build_pause_modal() -> void:
 	var v: VBoxContainer = _make_modal_frame("PAUSA", COL_BRASS, 420)
 	var b_res: Button = _make_button("CONTINUAR", COL_EMERALD)
 	b_res.pressed.connect(close_modal)
 	v.add_child(b_res)
+
+	var b_map: Button = _make_button("MAPA DE DISTRITOS", COL_VIOLET)
+	b_map.pressed.connect(func() -> void: map_requested.emit())
+	v.add_child(b_map)
 
 	var b_cam: Button = _make_button("CÁMARA: %s [V]" % ("3ra Persona" if GameState.is_third_person else "1ra Persona"), COL_CYAN)
 	b_cam.pressed.connect(func() -> void:
@@ -1389,25 +2064,31 @@ func _build_pause_modal() -> void:
 	b_sav.pressed.connect(func() -> void: save_requested.emit())
 	v.add_child(b_sav)
 
-	var b_new: Button = _make_button("REINICIAR PARTIDA", COL_CRIMSON)
+	var b_new: Button = _make_button("REINICIAR DISTRITO", COL_CRIMSON)
 	b_new.pressed.connect(func() -> void:
 		close_modal()
-		new_game_requested.emit()
+		level_selected.emit(GameState.current_level)
 	)
 	v.add_child(b_new)
 
 
 func _build_gameover_modal() -> void:
 	var v: VBoxContainer = _make_modal_frame("EL TALLER HA CAÍDO", COL_CRIMSON, 480, false)
-	v.add_child(_make_label("La horda del eclipse rompió las defensas el Día %d." % GameState.day, 15, COL_CREAM))
+	v.add_child(_make_label("La horda rompió las defensas en %s (Día %d)." % [GameData.get_level_def(GameState.current_level)["name"], GameState.level_day], 15, COL_CREAM))
 	v.add_child(_make_label("Zombis abatidos totales: %d · Reparaciones: %d" % [
 		int(GameState.stats.get("zombies_killed", 0)),
 		int(GameState.stats.get("repairs_done", 0)),
 	], 13, COL_MUTED))
-	var b_retry: Button = _make_button("REINTENTAR", COL_BRASS_BRIGHT)
-	b_retry.custom_minimum_size = Vector2(0, 44)
+	var r: HBoxContainer = HBoxContainer.new()
+	r.alignment = BoxContainer.ALIGNMENT_CENTER
+	r.add_theme_constant_override("separation", 12)
+	v.add_child(r)
+	var b_map: Button = _make_button("MAPA", COL_VIOLET, 160)
+	b_map.pressed.connect(func() -> void: map_requested.emit())
+	r.add_child(b_map)
+	var b_retry: Button = _make_button("REINTENTAR", COL_BRASS_BRIGHT, 180)
 	b_retry.pressed.connect(func() -> void:
 		close_modal()
-		new_game_requested.emit()
+		level_selected.emit(GameState.current_level)
 	)
-	v.add_child(b_retry)
+	r.add_child(b_retry)

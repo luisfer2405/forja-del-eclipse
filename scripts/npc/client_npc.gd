@@ -1,7 +1,7 @@
 class_name ClientNPC
 extends Node3D
 ## Superviviente estilizado que camina hacia el mostrador, muestra un rombo
-## flotante según su tipo de trato (REPARAR/COMPRAR/VENDER/RENTAR) y se retira al terminar.
+## flotante coloreado según su expediente (deal_type) y se retira al terminar.
 
 signal exited(npc: ClientNPC)
 
@@ -28,21 +28,6 @@ var _speed: float = 2.6
 var _is_front: bool = false
 
 
-const ORDER_COLORS: Dictionary = {
-	"reparar": Color("#ffaa2b"),  # Ámbar
-	"comprar": Color("#2ecc71"),  # Verde esmeralda
-	"vender": Color("#38bdf8"),   # Azul rúnico
-	"rentar": Color("#c06bff"),   # Violeta eclipse
-}
-
-const ORDER_LABELS: Dictionary = {
-	"reparar": "REPARAR",
-	"comprar": "COMPRAR",
-	"vender": "VENDER",
-	"rentar": "RENTAR",
-}
-
-
 func setup(p_uid: String, p_name: String, p_archetype: int, p_order: Dictionary, spawn_pos: Vector3, target_pos: Vector3) -> void:
 	client_uid = p_uid
 	client_name = p_name
@@ -50,6 +35,19 @@ func setup(p_uid: String, p_name: String, p_archetype: int, p_order: Dictionary,
 	order = p_order.duplicate(true)
 	position = spawn_pos
 	_target_pos = target_pos
+
+
+func _get_deal_type() -> String:
+	var dt: String = String(order.get("deal_type", ""))
+	if not dt.is_empty():
+		return dt
+	var legacy: String = String(order.get("order_kind", "reparacion"))
+	match legacy:
+		"reparar": return "reparacion"
+		"comprar": return "compra"
+		"vender": return "venta"
+		"rentar": return "alquiler"
+		_: return legacy if GameData.DEAL_TYPES.has(legacy) else "reparacion"
 
 
 func _ready() -> void:
@@ -64,9 +62,11 @@ func _ready() -> void:
 	_left_leg = _model.get_node_or_null("LeftLeg") as Node3D
 	_right_leg = _model.get_node_or_null("RightLeg") as Node3D
 
-	var kind: String = String(order.get("order_kind", "reparar"))
-	var col: Color = ORDER_COLORS.get(kind, Palette.BRASS_BRIGHT)
-	var tag: String = String(ORDER_LABELS.get(kind, "TRATO"))
+	var dt: String = _get_deal_type()
+	var deal_def: Dictionary = GameData.get_deal_def(dt)
+	var col: Color = Palette.get_deal_color(dt)
+	var icon: String = Palette.get_deal_icon(dt)
+	var tag: String = String(deal_def.get("short", dt.to_upper())).to_upper()
 
 	# Rombo flotante cel-shaded sobre la cabeza.
 	_diamond = MeshInstance3D.new()
@@ -76,12 +76,12 @@ func _ready() -> void:
 	oct.radial_segments = 4
 	oct.rings = 1
 	_diamond.mesh = oct
-	_diamond.material_override = MaterialFactory.make_glow(col, 2.1, 0.02)
+	_diamond.material_override = MaterialFactory.make_glow(col, 2.2, 0.02)
 	_diamond.position = Vector3(0.0, 2.38, 0.0)
 	add_child(_diamond)
 
 	_badge_label = Label3D.new()
-	_badge_label.text = tag
+	_badge_label.text = "%s %s" % [icon, tag]
 	_badge_label.font_size = 34
 	_badge_label.outline_size = 10
 	_badge_label.modulate = col
@@ -125,6 +125,10 @@ func set_queue_target(pos: Vector3) -> void:
 		_state = "entering"
 
 
+func update_order(new_order: Dictionary) -> void:
+	order = new_order.duplicate(true)
+
+
 func dismiss_happy() -> void:
 	if _state == "leaving":
 		return
@@ -135,7 +139,7 @@ func dismiss_happy() -> void:
 		_interact_area.monitorable = false
 	if _badge_label != null:
 		_badge_label.visible = true
-		_badge_label.text = "¡GRACIAS!"
+		_badge_label.text = "¡TRATO!"
 		_badge_label.modulate = Palette.BRASS_BRIGHT
 
 
@@ -154,11 +158,13 @@ func dismiss_quiet() -> void:
 
 
 func get_scan_info() -> String:
-	var kind: String = String(order.get("order_kind", "reparar"))
-	var tag: String = String(ORDER_LABELS.get(kind, "TRATO"))
+	var dt: String = _get_deal_type()
+	var deal_def: Dictionary = GameData.get_deal_def(dt)
+	var tag: String = String(deal_def.get("name", dt))
 	var w_id: String = String(order.get("weapon_id", "pistola_remaches"))
 	var w_name: String = String(GameData.get_weapon_def(w_id).get("name", w_id))
-	return "[%s] %s · %s" % [tag, client_name, w_name]
+	var auth_hint: String = "Requiere inspección" if dt in ["compra", "empeno", "consignacion", "subasta"] else "Verificado"
+	return "[%s] %s · %s · %s" % [tag, client_name, w_name, auth_hint]
 
 
 func _process(delta: float) -> void:

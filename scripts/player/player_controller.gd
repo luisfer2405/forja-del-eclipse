@@ -182,6 +182,10 @@ func _apply_camera_mode(third_person: bool) -> void:
 	_avatar.visible = third_person
 
 
+func restore_active_camera() -> void:
+	_apply_camera_mode(GameState.is_third_person)
+
+
 func _capture_mouse(capture: bool) -> void:
 	_pointer_captured = capture
 	if DisplayServer.get_name() == "headless":
@@ -409,10 +413,12 @@ func _refresh_held_model() -> void:
 		if not w.is_empty():
 			var w_id: String = String(w.get("id", "llave_maza"))
 			var rar: int = int(w.get("rarity", 1))
-			key = "wpn_%s_%d_%s" % [w_id, rar, String(w.get("uid", ""))]
+			var auth: String = String(w.get("authenticity", "original"))
+			var tells: Dictionary = w.get("tells", {})
+			key = "wpn_%s_%d_%s_%s" % [w_id, rar, auth, String(w.get("uid", ""))]
 			if key != _active_mesh_key:
-				node_fp = ModelFactory.create_weapon_mesh(w_id, rar)
-				node_tp = ModelFactory.create_weapon_mesh(w_id, rar)
+				node_fp = ModelFactory.create_weapon_mesh(w_id, rar, auth, tells)
+				node_tp = ModelFactory.create_weapon_mesh(w_id, rar, auth, tells)
 			_ensure_ammo_entry(w)
 
 	if key != _active_mesh_key and _vm_holder != null:
@@ -579,6 +585,15 @@ func _use_active_weapon() -> void:
 		_fire_cd = 0.35
 		sfx_requested.emit("ui_click")
 		GameState.notification.emit("¡%s está atascada! Repárala en el yunque." % w["name"], "crimson")
+		return
+
+	# Las falsificaciones pueden encasquillarse/fallar en pleno combate nocturno.
+	if GameState.check_weapon_jam_on_fire(uid):
+		_fire_cd = 0.55
+		_recoil = 0.45
+		crosshair_kick.emit(10.0)
+		sfx_requested.emit("weapon_jam")
+		_spawn_spark_puff(_get_muzzle_world_pos(), Palette.CRIMSON_ALERT)
 		return
 
 	var w_id: String = String(w.get("id", "llave_maza"))

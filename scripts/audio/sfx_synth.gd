@@ -61,6 +61,17 @@ static func _synthesize(sound_name: String) -> AudioStreamWAV:
 		"dawn_bell": dur = 1.30
 		"ui_click": dur = 0.065
 		"camera_toggle": dur = 0.14
+		"scanner_beep": dur = 0.15
+		"scanner_sweep": dur = 0.48
+		"tell_found": dur = 0.42
+		"tell_fake": dur = 0.44
+		"seal_stamp": dur = 0.34
+		"auction_gavel": dur = 0.42
+		"weapon_jam": dur = 0.24
+		"level_clear": dur = 1.15
+		"report_guard": dur = 0.56
+		"deal_sign": dur = 0.26
+		"map_select": dur = 0.11
 		_: dur = 0.12
 
 	var count: int = maxi(16, int(dur * float(SAMPLE_RATE)))
@@ -264,6 +275,85 @@ static func _synthesize(sound_name: String) -> AudioStreamWAV:
 				var f: float = lerpf(420.0, 760.0, u)
 				phase += TAU * f / SAMPLE_RATE
 				s = (sin(phase) * 0.5 + nz * 0.15) * exp(-t * 26.0) * 0.45
+
+			"scanner_beep":
+				var f: float = 1240.0 if u < 0.5 else 1560.0
+				phase += TAU * f / SAMPLE_RATE
+				s = (sin(phase) * 0.6 + sin(phase * 2.0) * 0.18) * exp(-fmod(u, 0.5) * 14.0) * 0.45
+
+			"scanner_sweep":
+				var f: float = lerpf(320.0, 1480.0, sin(PI * u))
+				phase += TAU * f / SAMPLE_RATE
+				s = (sin(phase) * 0.45 + sin(phase * 0.5) * 0.22 + nz * 0.08) * sin(PI * u) * 0.48
+
+			"tell_found":
+				var f: float = 587.33 if u < 0.45 else 880.0
+				phase += TAU * f / SAMPLE_RATE
+				phase2 += TAU * (f * 1.25) / SAMPLE_RATE
+				s = (sin(phase) * 0.48 + sin(phase2) * 0.34) * exp(-fmod(u, 0.45) * 6.5) * (1.0 - u * 0.4) * 0.58
+
+			"tell_fake":
+				var f: float = 220.0 if u < 0.45 else 185.0
+				phase += TAU * f / SAMPLE_RATE
+				phase2 += TAU * (f * 1.414) / SAMPLE_RATE # tritono sospechoso
+				s = (tanh((sin(phase) + sin(phase2)) * 1.2) * 0.45 + nz * 0.18) * (1.0 - u * 0.65) * 0.55
+
+			"seal_stamp":
+				# Golpe firme de sello de lacre/latón + timbre metálico
+				var thud: float = sin(TAU * lerpf(185.0, 62.0, minf(1.0, u * 3.0)) * t) * exp(-t * 24.0)
+				var ping: float = sin(TAU * 1320.0 * t) * exp(-maxf(0.0, t - 0.03) * 11.0)
+				s = (thud * 0.72 + nz * exp(-t * 40.0) * 0.38 + ping * 0.35) * 0.75
+
+			"auction_gavel":
+				# Doble golpe de martillo de madera de subasta
+				var e1: float = exp(-t * 36.0) if t < 0.18 else 0.0
+				var e2: float = exp(-(t - 0.19) * 30.0) if t >= 0.19 else 0.0
+				var f: float = 240.0 if t < 0.18 else 205.0
+				phase += TAU * f / SAMPLE_RATE
+				s = (sin(phase) * 0.75 + sin(phase * 2.15) * 0.28 + nz * 0.45) * (e1 + e2) * 0.85
+
+			"weapon_jam":
+				# Encasquillado mecánico seco y áspero
+				var e1: float = exp(-t * 42.0) if t < 0.10 else 0.0
+				var e2: float = exp(-(t - 0.105) * 36.0) if t >= 0.105 else 0.0
+				var f: float = 340.0 if t < 0.10 else 190.0
+				phase += TAU * f / SAMPLE_RATE
+				s = (sin(phase) * 0.45 + nz * 0.65) * (e1 + e2) * 0.78
+
+			"level_clear":
+				# Fanfarria triunfal de 4 notas (Do-Mi-Sol-Do)
+				var f: float = 523.25
+				if u >= 0.68:
+					f = 1046.50
+				elif u >= 0.44:
+					f = 783.99
+				elif u >= 0.22:
+					f = 659.25
+				phase += TAU * f / SAMPLE_RATE
+				phase2 += TAU * (f * 0.5) / SAMPLE_RATE
+				var env: float = exp(-maxf(0.0, u - 0.68) * 3.8) if u >= 0.68 else 0.92
+				s = (sin(phase) * 0.46 + sin(phase * 2.0) * 0.18 + sin(phase2) * 0.28) * env * 0.62
+
+			"report_guard":
+				# Silbato breve y alerta de la Guardia
+				var f: float = 1680.0 + sin(TAU * 22.0 * t) * 90.0
+				if u > 0.52:
+					f = 1980.0 + sin(TAU * 18.0 * t) * 70.0
+				phase += TAU * f / SAMPLE_RATE
+				var gate: float = 0.0 if (u > 0.44 and u < 0.52) else 1.0
+				s = (sin(phase) * 0.62 + nz * 0.08) * gate * (1.0 - u * 0.5) * 0.48
+
+			"deal_sign":
+				# Rasgo de pluma y moneda de cierre
+				lp = lerpf(lp, nz, 0.42)
+				var quill: float = (nz - lp * 0.5) * (1.0 - u) * 0.42 if u < 0.55 else 0.0
+				var chime: float = sin(TAU * 1046.5 * t) * exp(-maxf(0.0, t - 0.12) * 14.0) * 0.48 if u >= 0.46 else 0.0
+				s = quill + chime
+
+			"map_select":
+				var f: float = lerpf(560.0, 880.0, u)
+				phase += TAU * f / SAMPLE_RATE
+				s = (sin(phase) * 0.55 + nz * 0.16) * exp(-t * 38.0) * 0.52
 
 			_:
 				phase += TAU * 520.0 / SAMPLE_RATE

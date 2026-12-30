@@ -42,6 +42,14 @@ func _process(_delta: float) -> bool:
 	_test_barricades_and_kills()
 	_test_save_and_load_roundtrip()
 	_test_steam_service_safe()
+	_test_levels_and_progress()
+	_test_deal_types_and_orders()
+	_test_authenticity_tells_and_visual_flags()
+	_test_inspection_certify_and_fraud_report()
+	_test_pawn_consignment_and_auction()
+	_test_auth_buy_sell_and_inspector()
+	_test_fake_double_wear_and_jam()
+	_test_level_wave_composition_and_stars()
 
 	_finish()
 	return true
@@ -346,6 +354,236 @@ func _test_steam_service_safe() -> void:
 	_assert_eq(_st.ACHIEVEMENTS.size(), 6, "6 logros Steam configurados")
 	_assert_true(_st.unlock_achievement("SOBREVIVE_NOCHE_1") or _st.is_achievement_unlocked("SOBREVIVE_NOCHE_1"), "Logro seguro en modo local")
 	_assert_true(not _st.read_cloud_save("test_save_forja.json").is_empty(), "Stub Steam Cloud guarda payload")
+
+
+func _test_levels_and_progress() -> void:
+	_assert_eq(_gd.LEVEL_ORDER.size(), 5, "Existen 5 distritos de campaña")
+	_assert_eq(String(_gd.get_level_def(1)["palette_id"]), "yunque", "Nivel 1 paleta yunque")
+	_assert_eq(String(_gd.get_level_def(5)["palette_id"]), "ciudadela", "Nivel 5 paleta ciudadela")
+	_assert_eq(_gd.PHASE_LABELS["map"], "MAPA", "Fase map etiquetada")
+	_assert_eq(_gd.PHASE_LABELS["level_complete"], "NIVEL COMPLETO", "Fase level_complete etiquetada")
+
+	var init_u: Array[int] = [1]
+	_gs.unlocked_levels = init_u
+	_gs.level_stars = {}
+	_gs.start_level(1)
+	_assert_eq(_gs.current_level, 1, "start_level inicia nivel 1")
+	_assert_true(_gs.is_level_unlocked(1), "Nivel 1 desbloqueado")
+	_assert_true(not _gs.is_level_unlocked(2), "Nivel 2 bloqueado inicialmente")
+
+	_gs.gold = 500
+	_gs.reputation = 40
+	_gs.level_nights_survived = 3
+	_gs.fines_in_level = 0
+	_gs.frauds_in_level = 0
+	var obj: Dictionary = _gs.get_level_objectives_status()
+	_assert_true(bool(obj["gold_ok"]), "Objetivo oro cumplido")
+	_assert_true(bool(obj["rep_ok"]), "Objetivo reputacion cumplido")
+	_assert_eq(int(obj["projected_stars"]), 3, "Proyeccion 3 estrellas sin multas ni fraudes")
+
+	var res: Dictionary = _gs.complete_current_level()
+	_assert_eq(int(res["stars"]), 3, "Nivel 1 completado con 3 estrellas")
+	_assert_true(_gs.is_level_unlocked(2), "Nivel 2 desbloqueado tras completar nivel 1")
+	_assert_eq(_gs.phase, "level_complete", "Fase cambia a level_complete")
+
+	var tmp_prog: String = "user://test_progress_forja.json"
+	_assert_true(_gs.save_progress(tmp_prog), "save_progress guarda archivo")
+	var reset_u: Array[int] = [1]
+	_gs.unlocked_levels = reset_u
+	_gs.level_stars = {}
+	_assert_true(_gs.load_progress(tmp_prog), "load_progress restaura archivo")
+	_assert_true(_gs.is_level_unlocked(2), "Desbloqueo nivel 2 persistido")
+	_assert_eq(_gs.get_level_stars(1), 3, "Estrellas nivel 1 persistidas")
+	if FileAccess.file_exists(tmp_prog):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp_prog))
+	var main_prog: String = ProjectSettings.globalize_path(_gs.PROGRESS_PATH)
+	if FileAccess.file_exists(_gs.PROGRESS_PATH):
+		DirAccess.remove_absolute(main_prog)
+
+
+func _test_deal_types_and_orders() -> void:
+	_assert_eq(_gd.DEAL_ORDER.size(), 7, "Existen 7 tipos de expediente")
+	for dt: String in _gd.DEAL_ORDER:
+		_assert_true(_gd.DEAL_TYPES.has(dt), "DEAL_TYPES incluye " + dt)
+	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	rng.seed = 42
+	for i: int in range(12):
+		var o1: Dictionary = _gd.generate_client_order(1, 1, "", rng)
+		_assert_true(String(o1["deal_type"]) in ["reparacion", "venta", "alquiler"], "Orden N1 respeta tratos permitidos")
+		_assert_eq(String(o1["authenticity"]), "original", "Nivel 1 no genera falsificaciones")
+	var o4: Dictionary = _gd.generate_client_order(4, 2, "subasta", rng)
+	_assert_eq(String(o4["deal_type"]), "subasta", "Orden forzada subasta")
+	_assert_true(int(o4["rarity"]) >= 3, "Subasta garantiza rareza alta (>=3)")
+
+
+func _test_authenticity_tells_and_visual_flags() -> void:
+	_assert_eq(_gd.AUTHENTICITY_TYPES.size(), 3, "Existen 3 niveles de autenticidad")
+	_assert_eq(_gd.TELL_ORDER.size(), 5, "Existen 5 pistas de inspeccion")
+	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	rng.seed = 77
+	var t_orig: Dictionary = _gd.generate_tells("original", 2, rng)
+	var orig_susp: int = 0
+	for k: String in _gd.TELL_ORDER:
+		if bool(t_orig[k]["suspicious"]):
+			orig_susp += 1
+	_assert_eq(orig_susp, 0, "Original no tiene pistas sospechosas")
+
+	var t_crude: Dictionary = _gd.generate_tells("falsificacion", 1, rng)
+	var crude_susp: int = 0
+	for k: String in _gd.TELL_ORDER:
+		if bool(t_crude[k]["suspicious"]):
+			crude_susp += 1
+	_assert_eq(crude_susp, 4, "Falsificacion burda muestra 4 pistas sospechosas")
+
+	var t_master: Dictionary = _gd.generate_tells("falsificacion", 4, rng)
+	var master_susp: int = 0
+	for k: String in _gd.TELL_ORDER:
+		if bool(t_master[k]["suspicious"]):
+			master_susp += 1
+	_assert_true(master_susp >= 1 and master_susp <= 2, "Falsificacion maestra solo 1-2 pistas")
+
+	var flags: Dictionary = _gd.get_tell_visual_flags(t_crude)
+	_assert_true(flags.has("seal_tilted") and flags.has("rune_dim") and flags.has("brass_tint"), "Visual flags completos para art-shaders")
+	var t_time_1: float = _gd.calc_inspection_time(1, 0.0)
+	var t_time_5: float = _gd.calc_inspection_time(5, 0.0)
+	_assert_true(t_time_5 < t_time_1, "Tiempo de inspeccion escala por nivel")
+
+
+func _test_inspection_certify_and_fraud_report() -> void:
+	_gs.start_level(2)
+	_gs.gold = 300
+	var fake_tells: Dictionary = _gd.generate_tells("falsificacion", 1)
+	var fake_buy: Dictionary = _gs.buy_weapon_with_auth("pistola_remaches", 2, 140, "falsificacion", fake_tells, 50)
+	_assert_true(bool(fake_buy["ok"]), "Compra de falsa barata ok")
+	var fake_uid: String = String(fake_buy["weapon"]["uid"])
+	var rev1: Dictionary = _gs.inspect_weapon_reveal_tell(fake_uid, "sello_gremio")
+	_assert_true(bool(rev1["ok"]), "Revelar pista individual ok")
+	_assert_eq(int(rev1["revealed_count"]), 1, "Contador de pistas reveladas = 1")
+	var rev_all: Dictionary = _gs.inspect_weapon_all(fake_uid)
+	_assert_eq(String(rev_all["authenticity"]), "falsificacion", "Inspeccion completa revela falsificacion")
+	_assert_true(bool(_gs.get_weapon(fake_uid)["inspected"]), "Arma marcada como inspected")
+
+	var cert_fail: Dictionary = _gs.certify_weapon(fake_uid, 20)
+	_assert_true(not bool(cert_fail["ok"]) and bool(cert_fail["is_fake"]), "Certificado rechaza falsificacion")
+
+	var gold_before_rep: int = _gs.gold
+	var rep_fake: Dictionary = _gs.report_fraud(fake_uid)
+	_assert_true(bool(rep_fake["was_fake"]), "Denuncia correcta sobre falsa")
+	_assert_true(_gs.gold > gold_before_rep, "Recompensa en oro por denunciar falsa")
+	_assert_true(_gs.get_weapon(fake_uid).is_empty(), "Falsa confiscada por la Guardia")
+
+	# Certificar original y denunciar original (penalizacion).
+	var orig_buy: Dictionary = _gs.buy_weapon_with_auth("llave_maza", 1, 90, "original")
+	var orig_uid: String = String(orig_buy["weapon"]["uid"])
+	var val_before: int = _gd.calc_sale_offer(_gs.get_weapon(orig_uid))
+	var cert_ok: Dictionary = _gs.certify_weapon(orig_uid, 20)
+	_assert_true(bool(cert_ok["ok"]), "Original certificada exitosamente")
+	var val_after: int = _gd.calc_sale_offer(_gs.get_weapon(orig_uid))
+	_assert_true(val_after > val_before, "Certificado sube valor de venta")
+
+	var g_before_bad: int = _gs.gold
+	var bad_rep: Dictionary = _gs.report_fraud(orig_uid)
+	_assert_true(not bool(bad_rep["was_fake"]), "Falsa denuncia detectada")
+	_assert_true(_gs.gold < g_before_bad, "Penalizacion en oro por falsa denuncia")
+	_assert_true(_gs.frauds_in_level >= 1, "frauds_in_level incrementado por falsa denuncia")
+
+
+func _test_pawn_consignment_and_auction() -> void:
+	_gs.start_level(4)
+	_gs.gold = 900
+
+	# EMPENO: rescate con interes y decomiso.
+	var p_order: Dictionary = _gd.generate_client_order(4, 1, "empeno")
+	p_order["authenticity"] = "original"
+	var p_res: Dictionary = _gs.accept_pawn_deal(p_order, 100)
+	_assert_true(bool(p_res["ok"]), "Empeno aceptado")
+	var p_uid: String = String(p_res["weapon"]["uid"])
+	_assert_eq(String(_gs.get_weapon(p_uid)["ownership"]), "empeno", "Ownership empeno")
+	var g_pre_red: int = _gs.gold
+	var red: Dictionary = _gs.redeem_pawn(p_uid)
+	_assert_eq(int(red["payback"]), 125, "Rescate empeno con 25% interes")
+	_assert_eq(_gs.gold, g_pre_red + 125, "Oro actualizado tras rescate")
+
+	var p_res2: Dictionary = _gs.accept_pawn_deal(p_order, 80)
+	var p_uid2: String = String(p_res2["weapon"]["uid"])
+	var forf: Dictionary = _gs.forfeit_pawn(p_uid2)
+	_assert_true(bool(forf["ok"]), "Empeno vencido decomisado")
+	_assert_eq(String(_gs.get_weapon(p_uid2)["ownership"]), "propio", "Empeno vencido pasa a propio")
+
+	# CONSIGNACION: venta por comision.
+	var c_order: Dictionary = _gd.generate_client_order(4, 1, "consignacion")
+	c_order["authenticity"] = "original"
+	var c_res: Dictionary = _gs.accept_consignment(c_order, 0.25)
+	_assert_true(bool(c_res["ok"]), "Consignacion aceptada")
+	var c_uid: String = String(c_res["weapon"]["uid"])
+	var c_sold: Dictionary = _gs.sell_consignment(c_uid, 400)
+	_assert_eq(int(c_sold["commission"]), 100, "Comision 25% sobre 400 = 100")
+
+	# SUBASTA: puja y resolucion (noble + jugador + falsa cancelada).
+	var a_order: Dictionary = _gd.generate_client_order(4, 1, "subasta")
+	a_order["authenticity"] = "original"
+	a_order["auction_min_bid"] = 200
+	var a_res: Dictionary = _gs.register_auction_weapon(a_order)
+	var a_uid: String = String(a_res["weapon"]["uid"])
+	var b_res: Dictionary = _gs.place_auction_bid(a_uid, 300)
+	_assert_eq(int(b_res["new_bid"]), 300, "Puja actualizada a 300")
+	var a_win: Dictionary = _gs.resolve_auction(a_uid, true)
+	_assert_eq(String(a_win["winner"]), "player", "Jugador gana subasta")
+	_assert_eq(String(_gs.get_weapon(a_uid)["ownership"]), "propio", "Arma subastada pasa a propio")
+
+	var a_fake: Dictionary = _gd.generate_client_order(4, 1, "subasta")
+	a_fake["authenticity"] = "falsificacion"
+	var af_res: Dictionary = _gs.register_auction_weapon(a_fake)
+	var af_res_end: Dictionary = _gs.resolve_auction(String(af_res["weapon"]["uid"]), false)
+	_assert_eq(String(af_res_end["winner"]), "cancelled_fake", "Subasta de falsa cancelada")
+
+
+func _test_auth_buy_sell_and_inspector() -> void:
+	_gs.start_level(2)
+	_gs.gold = 500
+	var fake_res: Dictionary = _gs.buy_weapon_with_auth("escopeta_metralla", 2, 300, "falsificacion", {}, 300)
+	_assert_true(bool(fake_res["overpaid_fake"]), "Pagar precio completo por falsa activa overpaid_fake")
+	var f_uid: String = String(fake_res["weapon"]["uid"])
+	var sale_res: Dictionary = _gs.sell_weapon_as_original(f_uid, 300, true)
+	_assert_true(bool(sale_res["inspector_caught"]), "Vender falsa como original alerta al Inspector")
+	_assert_true(int(sale_res["penalty"]) >= 60, "Multa del Inspector aplicada")
+
+
+func _test_fake_double_wear_and_jam() -> void:
+	_gs.start_level(2)
+	var orig_uid: String = String(_gs.buy_weapon_with_auth("llave_maza", 1, 90, "original")["weapon"]["uid"])
+	var fake_uid: String = String(_gs.buy_weapon_with_auth("llave_maza", 1, 20, "falsificacion", {}, 20)["weapon"]["uid"])
+	_gs.damage_weapon(orig_uid, 10.0)
+	_gs.damage_weapon(fake_uid, 10.0)
+	_assert_approx(float(_gs.get_weapon(orig_uid)["durability"]), 90.0, 0.01, "Original pierde 10 durabilidad")
+	_assert_approx(float(_gs.get_weapon(fake_uid)["durability"]), 80.0, 0.01, "Falsificacion pierde 20 durabilidad (2x)")
+
+	_assert_eq(_gd.calc_jam_chance(_gs.get_weapon(orig_uid)), 0.0, "Original nunca se encasquilla")
+	_assert_true(_gd.calc_jam_chance(_gs.get_weapon(fake_uid)) >= 0.14, "Falsificacion tiene probabilidad de encasquillarse")
+	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	var saw_jam: bool = false
+	for s: int in range(1, 50):
+		rng.seed = s
+		if _gs.check_weapon_jam_on_fire(fake_uid, rng):
+			saw_jam = true
+			break
+	_assert_true(saw_jam, "Arma falsa puede encasquillarse al disparar")
+
+
+func _test_level_wave_composition_and_stars() -> void:
+	var w1_d1: Array[Dictionary] = _gd.get_level_wave_composition(1, 1)
+	var w5_d3: Array[Dictionary] = _gd.get_level_wave_composition(5, 3)
+	var has_boss_l5: bool = false
+	for e: Dictionary in w5_d3:
+		if String(e["id"]) == "asediador":
+			has_boss_l5 = true
+			_assert_approx(float(e["hp_mult"]), 2.0, 0.01, "Jefe nivel 5 tiene hp_mult 2.0")
+	_assert_true(has_boss_l5, "Nivel 5 noche 3 tiene jefe")
+	_assert_true(w5_d3.size() > w1_d1.size(), "Nivel 5 escala arquetipos vs nivel 1")
+
+	_assert_eq(_gd.calc_level_stars(1, 100, 0, 3, 0, 0), 1, "1 estrella por sobrevivir")
+	_assert_eq(_gd.calc_level_stars(1, 500, 40, 3, 1, 0), 2, "2 estrellas por objetivos con multa")
+	_assert_eq(_gd.calc_level_stars(1, 500, 40, 3, 0, 0), 3, "3 estrellas por objetivos + 0 multas + 0 fraudes")
 
 
 func _finish() -> void:
